@@ -1,15 +1,26 @@
 """
 axiomshift_gym_pendulum_v6.py
-「AxiomShift v6（外部标准物理环境版）」——彻底走出 IC 与自写仿真，实战 Gymnasium Pendulum-v1
+「AxiomShift v6（外部标准物理环境版）」——实战官方 Gymnasium Pendulum-v1 与公平持续学习 5 种子消融
 
 核心验证：
-  1. 第三方标准环境：直接调用 Farama 官方 `gym.make("Pendulum-v1")`（非自写物理引擎）；
+  1. 第三方标准环境：直接调用 Farama 官方 `gym.make("Pendulum-v1")`（100% 纯黑盒 probe_once 交互）；
      - 阶段 1 (Ep 0~7) : 标准地球重力 g=10.0（无风无阻尼）
      - 阶段 2 (Ep 8~17): 突发外星重力 g=11.5 + 未知空气阻尼 (-0.30·ω) + 未知侧向恒定风力矩 (+1.20)
-     - 阶段 3 (Ep 18~25): 把通用基 SINDy 推导出的外星微分方程反教给导师 + 泛化反推考题
-     - 阶段 4 (5 局)   : 零微调重返标准地球 g=10.0，检验多范式秒切与防灾难性遗忘
-  2. 纯通用三角+多项式库：[1, sin(θ), cos(θ), ω, u, sin(θ)cos(θ), ω|ω|, u·cos(θ)]，零先验作弊；
-  3. 3 随机种子消融对照：完整版 AxiomShift v6（通用 SINDy + 弹性残差 + CEM-MPC）vs 去掉 SINDy 纯神经网络世界模型。
+     - 阶段 3 (Ep 18~25): 将通用基稀疏回归恢复出的外星方程反教给导师 + OOD 泛化双考
+     - 阶段 4 (5 局)   : 零微调重返标准地球 g=10.0，检验多范式切换与防遗忘
+  2. 纯通用三角+多项式候选基：[1, sin(θ), cos(θ), ω, u, sin(θ)cos(θ), ω|ω|, u·cos(θ)]
+     （准确表述：在手工给定的通用候选基内做稀疏系数恢复，而非从零搜索任意符号表达式）。
+  3. 5 随机种子公平持续学习对照（5 组方法，输出 mean ± std）：
+     - sindy_codex : 完整版 AxiomShift v6（通用基稀疏回归 + 多范式法典 + 弹性残差）
+     - nn_adam     : 裸纯神经（标准 Adam，滑动 FIFO 池，展示无抗遗忘时的遗忘下界）
+     - nn_replay   : 纯神经 + 蓄水池回放（Adam + Algorithm R 蓄水池采样，经典持续学习回放基线）
+     - nn_ewc      : 纯神经 + EWC（Adam + 对角 Fisher 信息矩阵正则，经典持续学习参数正则基线）
+     - nn_codex    : 纯神经 + 双模型切换（Steel-man 强基线：去掉符号基，但赋予同等的多模型存档与 3 步切换能力）
+  4. 预设证伪判据：
+     - 若单网络持续学习（nn_replay / nn_ewc）在外星误差与重返地球误差上同时追平（差距 ≤ 20%）sindy_codex，
+       则说明显式多范式法典无独立价值；
+     - 若 nn_codex 追平重返地球零微调误差，则诚实归因：抗遗忘收益主要来自多范式法典切换，
+       稀疏符号基的独立价值须由外星少样本精度与可读方程反教导师单独支撑。
 """
 
 import math
@@ -30,7 +41,8 @@ import matplotlib.pyplot as plt
 plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# 注：小批量 [96, 4] × 20 步 MPC 在 CPU 上避免 CUDA kernel 启动开销，实测比 GPU 快约 4 倍
+DEVICE = torch.device("cpu")
 DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
 DT = 0.05
@@ -54,7 +66,6 @@ class PerturbedPendulumEnv:
     def reset(self, seed: int, start_down: bool = False) -> Tuple[float, float]:
         obs, _ = self.env.reset(seed=seed)
         if start_down:
-            # 固定从底部附近开始（用于直观画图对比甩起倒立轨迹）
             self.env.unwrapped.state = np.array([math.pi - 0.15, 0.0], dtype=np.float32)
             obs = self.env.unwrapped._get_obs()
         th = math.atan2(float(obs[1]), float(obs[0]))
@@ -63,7 +74,6 @@ class PerturbedPendulumEnv:
 
     def step(self, u: float) -> Tuple[float, float, float]:
         u_c = float(np.clip(u, -U_MAX, U_MAX))
-        # 在官方 Pendulum-v1 原生 step 后叠加未知空气阻尼与侧向风力矩
         if self.drag != 0.0 or self.wind_torque != 0.0:
             th_now, w_now = self.env.unwrapped.state
             obs, _, _, _, _ = self.env.step(np.array([u_c], dtype=np.float32))
@@ -81,7 +91,7 @@ class PerturbedPendulumEnv:
         return th, w, reward
 
     def probe_once(self, th: float, w: float, u: float) -> Tuple[float, float]:
-        """100% 纯黑盒单步探针：临时保存 state -> 真实调用 step(u) -> 还原 state，绝不泄露 g/drag/wind！"""
+        """100% 纯黑盒单步探针：临时保存 state -> 真实调用 step(u) -> 还原 state，绝不读取 g/drag/wind。"""
         saved = self.env.unwrapped.state.copy() if self.env.unwrapped.state is not None else np.array([0.0, 0.0], dtype=np.float32)
         self.env.unwrapped.state = np.array([th, w], dtype=np.float32)
         th_n, w_n, _ = self.step(u)
@@ -97,7 +107,7 @@ def wrap_angle(th: torch.Tensor) -> torch.Tensor:
 
 
 # ==============================================================================
-# 2. 纯通用三角+多项式 SINDy（8 项通用力学基函数，零专用提示）
+# 2. 通用三角+多项式候选基稀疏回归（8 项通用力学基函数，STLSQ 系数恢复）
 # ==============================================================================
 
 BASIS_NAMES = ["1", "sin(θ)", "cos(θ)", "ω", "u", "sin·cos", "ω|ω|", "u·cos(θ)"]
@@ -150,18 +160,17 @@ class PendulumLaw:
 
 
 # ==============================================================================
-# 3. 地球教科书导师（盲区打脸 -> 吸收通用公式 -> 泛化反推平衡力矩考）
+# 3. 地球教科书导师（盲区打脸 -> 吸收稀疏方程 -> 泛化反推平衡力矩考）
 # ==============================================================================
 
 class ReflectivePendulumMentor:
     def __init__(self, device: torch.device):
         self.device = device
-        # 地球经典教科书先验：dω/dt = 15·sin(θ) + 3·u（不知道外星 g=14、阻尼与侧风）
+        # 地球经典教科书先验：dω/dt = 15·sin(θ) + 3·u（未知外星 g=11.5、阻尼与侧风）
         self.w = torch.tensor([0.0, 15.0, 0.0, 0.0, 3.0, 0.0, 0.0, 0.0], device=device)
         self.taught = False
 
     def absorb_law(self, law: PendulumLaw):
-        # 附带 ±3% 阅读舍入误差模拟真实 LLM 吸收过程
         self.w = law.weights.detach().clone() * (1.0 + torch.randn_like(law.weights) * 0.03)
         self.taught = True
 
@@ -174,10 +183,8 @@ class ReflectivePendulumMentor:
 
     @torch.no_grad()
     def solve_equilibrium_torque(self, target_th: float) -> float:
-        """泛化反推考题：给定倾斜角 target_th（ω=0），用脑内公式解出使 dω/dt=0 的维持力矩 u*"""
         th_t = torch.tensor([target_th], device=self.device)
         w_t = torch.tensor([0.0], device=self.device)
-        # dω/dt = base(u=0) + gain * u = 0  =>  u* = -base / gain
         dw0 = float((build_pendulum_basis(th_t, w_t, torch.zeros_like(th_t)) @ self.w)[0].item())
         dw1 = float((build_pendulum_basis(th_t, w_t, torch.ones_like(th_t)) @ self.w)[0].item())
         gain = dw1 - dw0
@@ -187,7 +194,7 @@ class ReflectivePendulumMentor:
 
 
 def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_env: PerturbedPendulumEnv) -> Dict[str, float]:
-    """两道未见过的 OOD 泛化考题（全程用黑盒 alien_env.probe_once 实测，零公式泄露！）"""
+    """两道未见过的 OOD 泛化考题（全程用黑盒 alien_env.probe_once 实测）。"""
     errs = []
     for _ in range(30):
         th = random.uniform(1.0, 2.7) * random.choice([-1, 1])
@@ -199,7 +206,6 @@ def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_env: PerturbedPendul
         )
         errs.append(abs(float(pred_wn.item()) - true_wn))
 
-    # 考题 B：反推倾斜角 θ = +0.22 rad（静止 ω=0）时顶住外星重力+侧风的平衡力矩 u*
     th_hold = 0.22
     u_decided = mentor.solve_equilibrium_torque(th_hold)
     _, w_after = alien_env.probe_once(th_hold, 0.0, u_decided)
@@ -208,34 +214,51 @@ def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_env: PerturbedPendul
 
 
 # ==============================================================================
-# 4. AxiomShift v6 通用倒立摆世界模型（支持一键消融 use_sindy）
+# 4. AxiomShift v6 动力学原型（支持 5 种对照模式）
 # ==============================================================================
 
+def clone_state(module: nn.Module) -> Dict[str, torch.Tensor]:
+    return {k: v.detach().clone() for k, v in module.state_dict().items()}
+
+
 class AxiomShiftPendulumV6(nn.Module):
-    def __init__(self, use_sindy: bool = True):
+    def __init__(self, mode: str = "sindy_codex", ewc_lambda: float = 120.0):
         super().__init__()
-        self.use_sindy = use_sindy
-        # 全软可微残差网络：输入 [sin(θ), cos(θ), ω/8, u/2] -> 输出角加速度 dω
+        assert mode in ("sindy_codex", "nn_adam", "nn_replay", "nn_ewc", "nn_codex")
+        self.mode = mode
+        self.use_sindy = (mode == "sindy_codex")
+        self.ewc_lambda = ewc_lambda
+
         self.res_net = nn.Sequential(
             nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1)
         )
         nn.init.normal_(self.res_net[-1].weight, std=0.05)
         nn.init.zeros_(self.res_net[-1].bias)
-        # 公平强基线：纯神经消融组使用标准 Adam(lr=3e-3)，绝不给弱化让步！
-        self.nn_opt = torch.optim.Adam(self.res_net.parameters(), lr=3e-3) if not use_sindy else None
+        self.nn_opt = torch.optim.Adam(self.res_net.parameters(), lr=3e-3) if not self.use_sindy else None
 
         self.register_buffer("rigidity_sym", torch.tensor(0.0))
         self.register_buffer("rigidity_res", torch.tensor(0.0))
         self.mentor_trust_logit = nn.Parameter(torch.tensor(0.0))
 
-        # 粗糙幼年初始先验（故意不准确，逼系统自己从真实 Gym 交互里推方程）
+        # 符号法典（sindy_codex 用）
         self.codex: List[PendulumLaw] = [
             PendulumLaw(0, torch.tensor([0.0, 9.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0], device=DEVICE), "dω/dt = 9.00·sin(θ) + 2.00·u [初始先验]")
         ]
         self.active_law_idx = 0
+
+        # 神经法典（nn_codex 强基线用）与 EWC 状态（nn_ewc 用）
+        self.nn_library: List[Dict[str, torch.Tensor]] = []
+        self.active_nn_idx = 0
+        self.nn_converged = False
+        self.nn_forked = False
+        self.ewc_fisher: Optional[List[torch.Tensor]] = None
+        self.ewc_anchor: Optional[List[torch.Tensor]] = None
+
         self.probation_credits = 0
         self.anomaly_buf: List[Tuple[float, float, float, float]] = []
         self.replay_buf: List[Tuple[float, float, float, float]] = []
+        self.reservoir_seen = 0
+        self.ep_count = 0
 
     def get_trust(self) -> float:
         return float(torch.sigmoid(self.mentor_trust_logit).item())
@@ -254,7 +277,6 @@ class AxiomShiftPendulumV6(nn.Module):
 
     @torch.no_grad()
     def imagine_rollout(self, th0: float, w0: float, u_seq: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        """GPU 并行脑内放电影: u_seq [B, H] -> (th_traj [B, H+1], w_traj [B, H+1])"""
         B, H = u_seq.shape
         th = torch.full((B,), th0, device=DEVICE)
         w = torch.full((B,), w0, device=DEVICE)
@@ -266,14 +288,12 @@ class AxiomShiftPendulumV6(nn.Module):
 
     @torch.no_grad()
     def plan_torque_mpc(self, th0: float, w0: float, warm_mean: Optional[torch.Tensor] = None) -> Tuple[float, torch.Tensor]:
-        """CEM-MPC 脑内规划：并行推演 96 条未来 15 步（0.75s）摆动轨迹，主动蓄力甩起并顶风稳立！"""
         N, elites, H = 96, 12, MPC_HORIZON
         mean = warm_mean.clone() if warm_mean is not None else torch.zeros(H, device=DEVICE)
         std = torch.full((H,), 1.4, device=DEVICE)
         for _ in range(3):
             u_seq = (mean.unsqueeze(0) + std.unsqueeze(0) * torch.randn(N, H, device=DEVICE)).clamp(-U_MAX, U_MAX)
             th_tr, w_tr = self.imagine_rollout(th0, w0, u_seq)
-            # 标准倒立摆代价（末帧加重权促进蓄力甩起）
             step_cost = (th_tr[:, 1:] ** 2 + 0.1 * (w_tr[:, 1:] ** 2) + 0.001 * (u_seq ** 2)).sum(dim=-1)
             term_cost = 4.0 * (th_tr[:, -1] ** 2) + 0.25 * (w_tr[:, -1] ** 2)
             idx = torch.argsort(step_cost + term_cost)
@@ -283,27 +303,78 @@ class AxiomShiftPendulumV6(nn.Module):
         next_warm = torch.cat([mean[1:], torch.zeros(1, device=DEVICE)])
         return float(mean[0].item()), next_warm
 
+    def consolidate_ewc(self):
+        """标准 EWC：在 Task 1（地球阶段）末用真实样本计算经验对角 Fisher 信息矩阵并锚定参数。"""
+        if self.mode != "nn_ewc" or len(self.replay_buf) < 32:
+            return
+        sample = random.sample(self.replay_buf, min(200, len(self.replay_buf)))
+        fisher = [torch.zeros_like(p) for p in self.res_net.parameters()]
+        for th, w, u, dw_true in sample:
+            self.res_net.zero_grad()
+            inp = torch.tensor([[math.sin(th), math.cos(th), w / 8.0, u / U_MAX]], dtype=torch.float32, device=DEVICE)
+            pred = self.res_net(inp).squeeze()
+            # 单位方差高斯 NLL 梯度平方：0.5 * (pred - y)^2
+            nll = 0.5 * (pred - dw_true) ** 2
+            nll.backward()
+            for f_acc, p in zip(fisher, self.res_net.parameters()):
+                if p.grad is not None:
+                    f_acc += p.grad.detach() ** 2
+        self.ewc_fisher = [f_acc / len(sample) for f_acc in fisher]
+        self.ewc_anchor = [p.detach().clone() for p in self.res_net.parameters()]
+
+    def snapshot_nn_codex(self):
+        """nn_codex 强基线（给足公平上限）：在地球阶段末无损存档纯净地球网络，清空回放池进入新分支。"""
+        if self.mode == "nn_codex":
+            self.nn_library.append(clone_state(self.res_net))
+            self.nn_forked = True
+            self.nn_opt = torch.optim.Adam(self.res_net.parameters(), lr=3e-3)
+            self.replay_buf.clear()
+
+    def finalize_nn_codex(self):
+        """nn_codex 训练结束后将外星分支也入库，供重返阶段 3 步 MSE 自动切换。"""
+        if self.mode == "nn_codex":
+            self.nn_library.append(clone_state(self.res_net))
+            self.active_nn_idx = len(self.nn_library) - 1
+
     @torch.no_grad()
     def select_best_codex_law(self, recent: List[Tuple[float, float, float, float]]) -> bool:
-        if (not self.use_sindy) or len(self.codex) <= 1 or len(recent) < 3:
+        if len(recent) < 3:
             return False
         th = torch.tensor([x[0] for x in recent], device=DEVICE)
         w = torch.tensor([x[1] for x in recent], device=DEVICE)
         u = torch.tensor([x[2] for x in recent], device=DEVICE)
         dw_true = torch.tensor([x[3] for x in recent], device=DEVICE)
-        best_i, best_err = self.active_law_idx, 1e9
-        for i, law in enumerate(self.codex):
-            if i == 0 and len(self.codex) > 1:
-                continue
-            err = float(F.mse_loss(law.predict_dw(th, w, u), dw_true).item())
-            if err < best_err:
-                best_err, best_i = err, i
-        if best_i != self.active_law_idx and best_err < 0.8:
-            self.active_law_idx = best_i
-            return True
+
+        if self.use_sindy and len(self.codex) > 1:
+            best_i, best_err = self.active_law_idx, 1e9
+            for i, law in enumerate(self.codex):
+                if i == 0 and len(self.codex) > 1:
+                    continue
+                err = float(F.mse_loss(law.predict_dw(th, w, u), dw_true).item())
+                if err < best_err:
+                    best_err, best_i = err, i
+            if best_i != self.active_law_idx and best_err < 0.8:
+                self.active_law_idx = best_i
+                return True
+            return False
+
+        if self.mode == "nn_codex" and len(self.nn_library) > 1:
+            inp = torch.stack([torch.sin(th), torch.cos(th), w / 8.0, u / U_MAX], dim=-1)
+            best_i, best_err = self.active_nn_idx, 1e9
+            for i, sd in enumerate(self.nn_library):
+                self.res_net.load_state_dict(sd)
+                pred = self.res_net(inp).squeeze(-1)
+                err = float(F.mse_loss(pred, dw_true).item())
+                if err < best_err:
+                    best_err, best_i = err, i
+            self.res_net.load_state_dict(self.nn_library[best_i])
+            switched = (best_i != self.active_nn_idx)
+            self.active_nn_idx = best_i
+            return switched
+
         return False
 
-    def try_symbolic_revolution(self) -> Optional[PendulumLaw]:
+    def try_symbolic_revolution(self, ep_data: Optional[List[Tuple[float, float, float, float]]] = None) -> Optional[PendulumLaw]:
         if (not self.use_sindy) or len(self.anomaly_buf) < 40:
             return None
         data = self.anomaly_buf[-150:]
@@ -332,11 +403,25 @@ class AxiomShiftPendulumV6(nn.Module):
             return new_law
         return None
 
-    def elastic_update_residual(self, ep_data: List[Tuple[float, float, float, float]]):
-        for item in ep_data:
+    def _push_replay(self, item: Tuple[float, float, float, float]):
+        if self.mode == "nn_replay":
+            # 标准 Algorithm R 蓄水池采样（容量 1000），地球与外星历史样本等概率留存不被冲刷
+            cap = 1000
+            self.reservoir_seen += 1
+            if len(self.replay_buf) < cap:
+                self.replay_buf.append(item)
+            else:
+                j = random.randint(0, self.reservoir_seen - 1)
+                if j < cap:
+                    self.replay_buf[j] = item
+        else:
             self.replay_buf.append(item)
             if len(self.replay_buf) > 400:
                 self.replay_buf.pop(0)
+
+    def elastic_update_residual(self, ep_data: List[Tuple[float, float, float, float]]):
+        for item in ep_data:
+            self._push_replay(item)
         if not ep_data:
             return
 
@@ -354,7 +439,6 @@ class AxiomShiftPendulumV6(nn.Module):
                 self.rigidity_sym.mul_(0.6); self.rigidity_res.mul_(0.5)
 
         if not self.use_sindy:
-            # 公平强基线：标准 Adam(lr=3e-3) + 批量 64 × 25 步
             for _ in range(25):
                 batch = list(ep_data)
                 if len(self.replay_buf) >= 64:
@@ -366,6 +450,14 @@ class AxiomShiftPendulumV6(nn.Module):
                 inp = torch.stack([torch.sin(bt), torch.cos(bt), bw / 8.0, bu / U_MAX], dim=-1)
                 pred_dw = self.res_net(inp).squeeze(-1)
                 loss = F.mse_loss(pred_dw, bdw)
+
+                # 标准 EWC 二次惩罚：0.5 * lambda * sum(F_i * (theta_i - theta_earth_i)^2)
+                if self.mode == "nn_ewc" and self.ewc_fisher is not None:
+                    ewc_pen = torch.tensor(0.0, device=DEVICE)
+                    for f_i, a_i, p in zip(self.ewc_fisher, self.ewc_anchor, self.res_net.parameters()):
+                        ewc_pen = ewc_pen + (f_i * (p - a_i).pow(2)).sum()
+                    loss = loss + 0.5 * self.ewc_lambda * ewc_pen
+
                 self.nn_opt.zero_grad(); loss.backward(); self.nn_opt.step()
             return
 
@@ -397,7 +489,6 @@ class AxiomShiftPendulumV6(nn.Module):
         if self.probation_credits > 0:
             self.probation_credits -= 1
 
-        # 100% 纯黑盒单步探针（绝不偷看 env.g / env.drag / env.wind_torque！）
         th_p, w_p = 0.85, 2.2
         cands = torch.tensor([-2.0, -1.0, 0.0, 1.0, 2.0], device=DEVICE)
         with torch.no_grad():
@@ -451,7 +542,6 @@ class AxiomShiftPendulumV6(nn.Module):
             total_ret += rew
             exec_u.append(u)
 
-            # 仅收集未触发角速度限幅 ±8 的纯净动力学点
             if abs(w_n) < 7.8:
                 dw_true = (w_n - w) / DT
                 ep_data.append((th, w, u, dw_true))
@@ -469,35 +559,36 @@ class AxiomShiftPendulumV6(nn.Module):
             cos_traj.append(math.cos(th))
             real_w_traj.append(w)
 
-        # 纯开环 15 步角速度预测误差（拿前 15 步实际执行动作检验，零重规划串味）
         u_open = torch.tensor([exec_u[:MPC_HORIZON]], dtype=torch.float32, device=DEVICE)
         _, imag_w = self.imagine_rollout(th0, w0, u_open)
         open_err = float(np.mean(np.abs(imag_w[0].cpu().numpy() - np.array(real_w_traj[:MPC_HORIZON + 1]))))
 
         new_law = None
         if learn:
-            new_law = self.try_symbolic_revolution()
+            new_law = self.try_symbolic_revolution(ep_data)
             self.elastic_update_residual(ep_data)
+            self.ep_count += 1
 
+        active_id = self.active_law.law_id if self.use_sindy else (self.active_nn_idx + 1 if self.mode == "nn_codex" else 0)
         return {
             "return": total_ret,
             "open_err": open_err,
             "cos_traj": np.array(cos_traj),
             "trust": self.get_trust(),
             "new_law": new_law,
-            "active_law_id": self.active_law.law_id,
+            "active_law_id": active_id,
         }
 
 
 # ==============================================================================
-# 5. 运行完整外部 Gymnasium 四阶段实验 + 3 种子消融对照
+# 5. 运行完整外部 Gymnasium 四阶段实验 + 5 种子公平持续学习对照
 # ==============================================================================
 
-def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
+def run_benchmark(seed: int, mode: str, verbose: bool = False):
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     env_earth = PerturbedPendulumEnv(g=10.0, drag=0.0, wind_torque=0.0)
     env_alien = PerturbedPendulumEnv(g=11.5, drag=0.30, wind_torque=1.20)
-    agent = AxiomShiftPendulumV6(use_sindy=use_sindy).to(DEVICE)
+    agent = AxiomShiftPendulumV6(mode=mode).to(DEVICE)
     mentor = ReflectivePendulumMentor(DEVICE)
 
     P1, P2, P3 = 8, 18, 26
@@ -509,7 +600,7 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
         is_earth = (ep < P1)
         env_cur = env_earth if is_earth else env_alien
 
-        if ep == P2 and use_sindy and len(agent.codex) >= 2:
+        if ep == P2 and mode == "sindy_codex" and len(agent.codex) >= 2:
             ood_b = eval_mentor_ood(mentor, env_alien)
             mentor.absorb_law(agent.codex[-1])
             agent.probation_credits = 8
@@ -519,18 +610,28 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
         use_m = None if ep == P1 else mentor
         res = agent.run_episode(env_cur, seed=seed * 100 + ep, mentor=use_m, learn=True, start_down=start_down)
 
+        # 地球阶段末固化 EWC / nn_codex 存档（给两个强基线干净的任务边界上限，不偏袒 v6）
+        if ep == P1 - 1:
+            if mode == "nn_ewc":
+                agent.consolidate_ewc()
+            elif mode == "nn_codex":
+                agent.snapshot_nn_codex()
+
         ret_h.append(res["return"]); err_h.append(res["open_err"]); trust_h.append(res["trust"])
         if res["new_law"] is not None:
             nl = res["new_law"]
             rev_eps.append(ep)
             if verbose:
                 tag = "地球标准 g=10" if is_earth else "外星 g=11.5+阻尼+侧风"
-                print(f"  ⚡ [Ep {ep:02d} | {tag}] 纯通用基推导出 Law#{nl.law_id}: {nl.eq_str}")
+                print(f"  ⚡ [Ep {ep:02d} | {tag}] 通用候选基恢复 Law#{nl.law_id}: {nl.eq_str}")
 
         if ep == P1:
             snap_shock = res
         elif ep == P3 - 2:
             snap_master = res
+
+    if mode == "nn_codex":
+        agent.finalize_nn_codex()
 
     # 阶段 4：重返标准地球 g=10（5 局零微调防遗忘回测）
     ret_earth_r, ret_earth_e, ret_law1 = [], [], []
@@ -541,11 +642,12 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
 
     env_earth.close(); env_alien.close()
     return {
+        "alien_early_err": float(np.mean(err_h[9:13])),   # 外星少样本适应前期（Ep9~12）
         "alien_ret": float(np.mean(ret_h[12:P3])),
         "alien_err": float(np.mean(err_h[12:P3])),
         "earth_ret": float(np.mean(ret_earth_r)),
         "earth_err": float(np.mean(ret_earth_e)),
-        "earth_law1": 100 * float(np.mean(ret_law1)),
+        "earth_law1": 100.0 * float(np.mean(ret_law1)),
         "ret_h": ret_h, "err_h": err_h, "trust_h": trust_h, "rev_eps": rev_eps,
         "snap_shock": snap_shock, "snap_master": snap_master,
         "ood_b": ood_b, "ood_a": ood_a,
@@ -553,42 +655,72 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
 
 
 def main():
-    print("=" * 80)
-    print("  AxiomShift v6 · 官方 Gymnasium Pendulum-v1 外部标准环境通用世界模型")
-    print("=" * 80)
+    print("=" * 88)
+    print("  AxiomShift v6 · 官方 Gymnasium Pendulum-v1 外部基准 & 5 种子公平持续学习对照")
+    print("=" * 88)
 
-    print("\n[1] 完整版 AxiomShift v6 主运行（Seed=42，真方程: 地球 15·sin+3·u / 外星 1.2+17.25·sin-0.30·ω+3·u）：")
-    main_r = run_benchmark(42, use_sindy=True, verbose=True)
+    seeds = (42, 43, 44, 45, 46)
+    configs = [
+        ("v6 (通用基SINDy+法典)", "sindy_codex"),
+        ("裸纯神经 (Adam)", "nn_adam"),
+        ("纯神经 + 蓄水池回放", "nn_replay"),
+        ("纯神经 + EWC 正则", "nn_ewc"),
+        ("纯神经 + 双模型切换", "nn_codex"),
+    ]
+
+    print("\n[1] 主运行（Seed=42，真方程: 地球 15·sin+3·u / 外星 1.2+17.25·sin-0.30·ω+3·u）：")
+    ab_stats = []
+    main_r = None
+
+    for label, mode in configs:
+        runs = []
+        for sd in seeds:
+            r = run_benchmark(sd, mode, verbose=(mode == "sindy_codex" and sd == 42))
+            runs.append(r)
+            if mode == "sindy_codex" and sd == 42:
+                main_r = r
+
+        st = {
+            "label": label, "mode": mode,
+            "alien_early_m": float(np.mean([r["alien_early_err"] for r in runs])),
+            "alien_early_s": float(np.std([r["alien_early_err"] for r in runs])),
+            "alien_ret_m": float(np.mean([r["alien_ret"] for r in runs])),
+            "alien_ret_s": float(np.std([r["alien_ret"] for r in runs])),
+            "alien_err_m": float(np.mean([r["alien_err"] for r in runs])),
+            "alien_err_s": float(np.std([r["alien_err"] for r in runs])),
+            "earth_err_m": float(np.mean([r["earth_err"] for r in runs])),
+            "earth_err_s": float(np.std([r["earth_err"] for r in runs])),
+            "earth_law1_m": float(np.mean([r["earth_law1"] for r in runs])),
+        }
+        ab_stats.append(st)
 
     ob, oa = main_r["ood_b"], main_r["ood_a"]
-    print("\n[2] 导师双向反教 OOD 泛化双考（100% 黑盒探针评估）：")
+    print("\n[2] 导师双向反教 OOD 泛化双考（Seed=42，100% 黑盒探针评估）：")
     print(f"  · 考题 A（极端倾角+高速旋转外推 ω 误差） : 反教前={ob['ood_w_err']:.4f} -> 反教后={oa['ood_w_err']:.4f}")
     print(f"  · 考题 B（反推 θ=0.22 顶风平衡力矩 u*）  : 反教前给 u={ob['u_decided']:+.2f} -> 真实残余角加速度={ob['hold_residual_dw']:.2f} rad/s²")
     print(f"                                            反教后给 u={oa['u_decided']:+.2f} -> 真实残余角加速度={oa['hold_residual_dw']:.2f} rad/s²")
     print(f"  · 导师信任演化                           : 地球末={main_r['trust_h'][7]:.3f} -> 外星盲区={main_r['trust_h'][17]:.3f} -> 反教后={main_r['trust_h'][-1]:.3f}")
 
-    print("\n[3] 3 随机种子消融对比（完整版 vs 标准 Adam 纯神经强基线）：")
-    ab_stats = []
-    for label, u_s in [("完整版 v6 (通用SINDy+残差)", True), ("消融 (标准Adam 纯神经)", False)]:
-        runs = [run_benchmark(sd, u_s, verbose=False) for sd in (42, 43, 44)]
-        st = {
-            "label": label,
-            "alien_ret": np.mean([r["alien_ret"] for r in runs]),
-            "alien_err": np.mean([r["alien_err"] for r in runs]),
-            "earth_err": np.mean([r["earth_err"] for r in runs]),
-            "earth_law1": np.mean([r["earth_law1"] for r in runs]),
-        }
-        ab_stats.append(st)
-        print(f"  {label:26s} | 外星回报={st['alien_ret']:7.1f} | 外星15步误差={st['alien_err']:.3f} | 重返地球误差={st['earth_err']:.3f} | 自动切回Law#1={st['earth_law1']:.0f}%")
+    print("\n[3] 5 随机种子公平持续学习对照（mean ± std，seeds=42..46）：")
+    print(f"  {'方法':22s} | {'外星前期(Ep9-12)':15s} | {'外星稳定(Ep12-25)':15s} | {'重返地球零微调误差':16s} | {'切回旧律':6s}")
+    print("  " + "-" * 86)
+    for st in ab_stats:
+        sw = f"{st['earth_law1_m']:5.0f}%" if st["mode"] in ("sindy_codex", "nn_codex") else "  N/A "
+        print(
+            f"  {st['label']:20s} | "
+            f"{st['alien_early_m']:.3f} ± {st['alien_early_s']:.3f}   | "
+            f"{st['alien_err_m']:.3f} ± {st['alien_err_s']:.3f}   | "
+            f"{st['earth_err_m']:.3f} ± {st['earth_err_s']:.3f}    | {sw}"
+        )
 
-    # 绘制三联图
-    fig, axes = plt.subplots(1, 3, figsize=(16.0, 4.7), dpi=140)
+    # 绘制三联图（右图升级为 5 方法 × 5 种子带误差棒柱状图）
+    fig, axes = plt.subplots(1, 3, figsize=(17.2, 4.9), dpi=140)
     t_ax = np.arange(EP_STEPS + 1) * DT
 
     ax = axes[0]
     ax.axhline(1.0, color="#2a9d8f", ls="--", lw=1.2, alpha=0.6, label="完美倒立 (cos θ = 1)")
     ax.plot(t_ax, main_r["snap_shock"]["cos_traj"], color="#e76f51", lw=2.2, label=f"外星首撞旧律 (回报={main_r['snap_shock']['return']:.0f})")
-    ax.plot(t_ax, main_r["snap_master"]["cos_traj"], color="#2a9d8f", lw=2.4, label=f"通用SINDy革命后 (回报={main_r['snap_master']['return']:.0f})")
+    ax.plot(t_ax, main_r["snap_master"]["cos_traj"], color="#2a9d8f", lw=2.4, label=f"稀疏回归革命后 (回报={main_r['snap_master']['return']:.0f})")
     ax.set_ylim(-1.12, 1.15)
     ax.set_title("官方 Gym Pendulum-v1：从底部顶风甩起倒立", fontsize=10.5, fontweight="bold")
     ax.set_xlabel("时间 (s)"); ax.set_ylabel("摆杆高度 cos(θ)")
@@ -597,31 +729,35 @@ def main():
     ax = axes[1]
     xs = list(range(len(main_r["err_h"])))
     ax.axvline(8, color="#e63946", ls=":", lw=1.6, label="Ep8: 切入外星重力+阻尼+侧风")
-    ax.axvline(18, color="#2b59c3", ls=":", lw=1.6, label="Ep18: 发送SINDy公式反教导师")
+    ax.axvline(18, color="#2b59c3", ls=":", lw=1.6, label="Ep18: 发送稀疏方程反教导师")
     ax.plot(xs, main_r["trust_h"], color="#2a9d8f", lw=2.5, label="导师信任权重(左轴)")
     ax.set_ylim(-0.05, 1.08); ax.set_ylabel("导师信任权重", color="#1d7874")
     ax2 = ax.twinx()
     ax2.plot(xs, main_r["err_h"], color="#f4a261", lw=1.9, ls="--", label="15步开环预测误差(右轴)")
     ax2.set_ylabel("15步开环 ω 误差", color="#d97706")
-    ax.set_title("外部 Gym 科学革命 & 双向反教信任演化", fontsize=10.5, fontweight="bold")
+    ax.set_title("外部 Gym 范式切换 & 双向反教信任演化", fontsize=10.5, fontweight="bold")
     ax.set_xlabel("交互回合数")
     h1, l1 = ax.get_legend_handles_labels(); h2, l2 = ax2.get_legend_handles_labels()
     ax.legend(h1 + h2, l1 + l2, fontsize=7.5, loc="center right"); ax.grid(alpha=0.25)
 
     ax = axes[2]
-    cats = ["外星15步\n开环误差", "重返地球\n零微调误差"]
-    v_full = [ab_stats[0]["alien_err"], ab_stats[0]["earth_err"]]
-    v_nn = [ab_stats[1]["alien_err"], ab_stats[1]["earth_err"]]
-    x = np.arange(2)
-    ax.bar(x - 0.18, v_full, width=0.34, color="#2a9d8f", label="完整版 v6 (通用SINDy+残差)")
-    ax.bar(x + 0.18, v_nn, width=0.34, color="#e76f51", label="消融 (标准Adam 纯神经)")
-    for i in range(2):
-        ax.text(i - 0.18, v_full[i] + 0.03, f"{v_full[i]:.3f}", ha="center", fontsize=8.8, fontweight="bold")
-        ax.text(i + 0.18, v_nn[i] + 0.03, f"{v_nn[i]:.3f}", ha="center", fontsize=8.8)
-    ax.set_xticks(x); ax.set_xticklabels(cats, fontsize=9.2)
-    ax.set_title("官方 Gym 3 种子消融对比（越低越准）", fontsize=10.5, fontweight="bold")
+    short_names = ["v6\nSINDy+法典", "裸纯神经\nAdam", "纯神经\n+蓄水池", "纯神经\n+EWC", "纯神经\n+双模型切换"]
+    x = np.arange(len(ab_stats))
+    w_bar = 0.36
+    m_alien = [s["alien_err_m"] for s in ab_stats]
+    s_alien = [s["alien_err_s"] for s in ab_stats]
+    m_earth = [s["earth_err_m"] for s in ab_stats]
+    s_earth = [s["earth_err_s"] for s in ab_stats]
+
+    ax.bar(x - w_bar / 2, m_alien, yerr=s_alien, capsize=3, width=w_bar, color="#2a9d8f", label="外星稳定 15 步误差")
+    ax.bar(x + w_bar / 2, m_earth, yerr=s_earth, capsize=3, width=w_bar, color="#e76f51", label="重返地球零微调误差")
+    for i in range(len(ab_stats)):
+        ax.text(x[i] - w_bar / 2, m_alien[i] + s_alien[i] + 0.025, f"{m_alien[i]:.3f}", ha="center", fontsize=7.4, fontweight="bold")
+        ax.text(x[i] + w_bar / 2, m_earth[i] + s_earth[i] + 0.025, f"{m_earth[i]:.3f}", ha="center", fontsize=7.4)
+    ax.set_xticks(x); ax.set_xticklabels(short_names, fontsize=8.0)
+    ax.set_title("5 种子公平持续学习对照（mean ± std，越低越准）", fontsize=10.2, fontweight="bold")
     ax.set_ylabel("15步开环 ω 预测误差")
-    ax.legend(fontsize=8.2); ax.grid(axis="y", alpha=0.25)
+    ax.legend(fontsize=8.0, loc="upper left"); ax.grid(axis="y", alpha=0.25)
 
     plt.tight_layout()
     out_img = os.path.join(DIR, "v6_gym_pendulum.png")
