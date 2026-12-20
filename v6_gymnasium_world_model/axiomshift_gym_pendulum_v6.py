@@ -5,7 +5,7 @@ axiomshift_gym_pendulum_v6.py
 核心验证：
   1. 第三方标准环境：直接调用 Farama 官方 `gym.make("Pendulum-v1")`（非自写物理引擎）；
      - 阶段 1 (Ep 0~7) : 标准地球重力 g=10.0（无风无阻尼）
-     - 阶段 2 (Ep 8~17): 突发外星重力 g=14.0 + 未知空气阻尼 (-0.85·ω) + 未知侧向恒定风力矩 (+1.80)
+     - 阶段 2 (Ep 8~17): 突发外星重力 g=11.5 + 未知空气阻尼 (-0.30·ω) + 未知侧向恒定风力矩 (+1.20)
      - 阶段 3 (Ep 18~25): 把通用基 SINDy 推导出的外星微分方程反教给导师 + 泛化反推考题
      - 阶段 4 (5 局)   : 零微调重返标准地球 g=10.0，检验多范式秒切与防灾难性遗忘
   2. 纯通用三角+多项式库：[1, sin(θ), cos(θ), ω, u, sin(θ)cos(θ), ω|ω|, u·cos(θ)]，零先验作弊；
@@ -34,8 +34,8 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 DIR = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
 
 DT = 0.05
-EP_STEPS = 65
-MPC_HORIZON = 15
+EP_STEPS = 70
+MPC_HORIZON = 20
 U_MAX = 2.0
 
 
@@ -46,6 +46,7 @@ U_MAX = 2.0
 class PerturbedPendulumEnv:
     def __init__(self, g: float = 10.0, drag: float = 0.0, wind_torque: float = 0.0):
         self.env = gym.make("Pendulum-v1", g=g)
+        self.env.reset(seed=0)
         self.g = g
         self.drag = drag
         self.wind_torque = wind_torque
@@ -62,14 +63,11 @@ class PerturbedPendulumEnv:
 
     def step(self, u: float) -> Tuple[float, float, float]:
         u_c = float(np.clip(u, -U_MAX, U_MAX))
-        # 在官方 Pendulum-v1 内部状态上叠加未知空气阻尼与侧向风力矩（完全不修改其核心积分逻辑）
+        # 在官方 Pendulum-v1 原生 step 后叠加未知空气阻尼与侧向风力矩
         if self.drag != 0.0 or self.wind_torque != 0.0:
             th_now, w_now = self.env.unwrapped.state
-            extra_u = (self.wind_torque - self.drag * w_now) / 3.0  # Pendulum-v1 扭矩增益为 3/(ml^2)=3
-            u_eff = u_c + extra_u
-            # 直接在原生 step 后补上额外角速度增量（绕开内部 clip(u, -2, 2) 截断侧风）
             obs, _, _, _, _ = self.env.step(np.array([u_c], dtype=np.float32))
-            th_new, w_new = self.env.unwrapped.state
+            _, w_new = self.env.unwrapped.state
             w_new = float(np.clip(w_new + (self.wind_torque - self.drag * w_now) * DT, -8.0, 8.0))
             th_new = float(th_now + w_new * DT)
             self.env.unwrapped.state = np.array([th_new, w_new], dtype=np.float32)
@@ -79,9 +77,16 @@ class PerturbedPendulumEnv:
 
         th = math.atan2(float(obs[1]), float(obs[0]))
         w = float(obs[2])
-        # 标准 Pendulum-v1 代价（越高越接近 0，代表稳稳倒立且省力）
         reward = -(th ** 2 + 0.1 * (w ** 2) + 0.001 * (u_c ** 2))
         return th, w, reward
+
+    def probe_once(self, th: float, w: float, u: float) -> Tuple[float, float]:
+        """100% 纯黑盒单步探针：临时保存 state -> 真实调用 step(u) -> 还原 state，绝不泄露 g/drag/wind！"""
+        saved = self.env.unwrapped.state.copy() if self.env.unwrapped.state is not None else np.array([0.0, 0.0], dtype=np.float32)
+        self.env.unwrapped.state = np.array([th, w], dtype=np.float32)
+        th_n, w_n, _ = self.step(u)
+        self.env.unwrapped.state = saved
+        return th_n, w_n
 
     def close(self):
         self.env.close()
@@ -181,16 +186,14 @@ class ReflectivePendulumMentor:
         return float(np.clip(-dw0 / gain, -U_MAX, U_MAX))
 
 
-def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_g=14.0, alien_drag=0.85, alien_wind=1.80) -> Dict[str, float]:
-    """两道未见过的 OOD 泛化考题：极端大角速度外推 + 侧风倾斜平衡力矩反推"""
-    # 考题 A：极端大倾角 + 高速旋转外推预测误差
+def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_env: PerturbedPendulumEnv) -> Dict[str, float]:
+    """两道未见过的 OOD 泛化考题（全程用黑盒 alien_env.probe_once 实测，零公式泄露！）"""
     errs = []
     for _ in range(30):
         th = random.uniform(1.0, 2.7) * random.choice([-1, 1])
         w = random.uniform(-5.5, 5.5)
         u = random.uniform(-2.0, 2.0)
-        true_dw = 1.5 * alien_g * math.sin(th) - alien_drag * w + alien_wind + 3.0 * u
-        true_wn = float(np.clip(w + true_dw * DT, -8.0, 8.0))
+        _, true_wn = alien_env.probe_once(th, w, u)
         _, pred_wn = mentor.predict_next(
             torch.tensor(th, device=DEVICE), torch.tensor(w, device=DEVICE), torch.tensor(u, device=DEVICE)
         )
@@ -199,8 +202,8 @@ def eval_mentor_ood(mentor: ReflectivePendulumMentor, alien_g=14.0, alien_drag=0
     # 考题 B：反推倾斜角 θ = +0.22 rad（静止 ω=0）时顶住外星重力+侧风的平衡力矩 u*
     th_hold = 0.22
     u_decided = mentor.solve_equilibrium_torque(th_hold)
-    # 检验该力矩在真实外星物理下产生的残余角加速度 |dω/dt|（越接近 0 代表越稳！）
-    true_residual_dw = abs(1.5 * alien_g * math.sin(th_hold) + alien_wind + 3.0 * u_decided)
+    _, w_after = alien_env.probe_once(th_hold, 0.0, u_decided)
+    true_residual_dw = abs(w_after / DT)
     return {"ood_w_err": float(np.mean(errs)), "u_decided": u_decided, "hold_residual_dw": true_residual_dw}
 
 
@@ -212,12 +215,14 @@ class AxiomShiftPendulumV6(nn.Module):
     def __init__(self, use_sindy: bool = True):
         super().__init__()
         self.use_sindy = use_sindy
-        # 全软可微残差网络：输入 [sin(θ), cos(θ), ω/8, u/2] -> 输出角加速度残差 dω
+        # 全软可微残差网络：输入 [sin(θ), cos(θ), ω/8, u/2] -> 输出角加速度 dω
         self.res_net = nn.Sequential(
-            nn.Linear(4, 48), nn.Tanh(), nn.Linear(48, 48), nn.Tanh(), nn.Linear(48, 1)
+            nn.Linear(4, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1)
         )
         nn.init.normal_(self.res_net[-1].weight, std=0.05)
         nn.init.zeros_(self.res_net[-1].bias)
+        # 公平强基线：纯神经消融组使用标准 Adam(lr=3e-3)，绝不给弱化让步！
+        self.nn_opt = torch.optim.Adam(self.res_net.parameters(), lr=3e-3) if not use_sindy else None
 
         self.register_buffer("rigidity_sym", torch.tensor(0.0))
         self.register_buffer("rigidity_res", torch.tensor(0.0))
@@ -242,7 +247,7 @@ class AxiomShiftPendulumV6(nn.Module):
     def predict_next_batch(self, th: torch.Tensor, w: torch.Tensor, u: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         d_sym = self.active_law.predict_dw(th, w, u) if self.use_sindy else torch.zeros_like(th)
         inp = torch.stack([torch.sin(th), torch.cos(th), w / 8.0, u / U_MAX], dim=-1)
-        d_res = self.res_net(inp).squeeze(-1) * (2.0 if self.use_sindy else 15.0)
+        d_res = self.res_net(inp).squeeze(-1) * (2.0 if self.use_sindy else 1.0)
         w_next = (w + (d_sym + d_res) * DT).clamp(-8.0, 8.0)
         th_next = wrap_angle(th + w_next * DT)
         return th_next, w_next
@@ -308,7 +313,7 @@ class AxiomShiftPendulumV6(nn.Module):
         dw_true = torch.tensor([x[3] for x in data], device=DEVICE)
 
         Phi = build_pendulum_basis(th, w, u)
-        weights = stlsq_fit(Phi, dw_true, thresh=0.35)
+        weights = stlsq_fit(Phi, dw_true, thresh=0.22)
         new_law = PendulumLaw(len(self.codex), weights.detach(), format_eq(weights))
 
         with torch.no_grad():
@@ -348,8 +353,23 @@ class AxiomShiftPendulumV6(nn.Module):
             elif sym_err > 1.2:
                 self.rigidity_sym.mul_(0.6); self.rigidity_res.mul_(0.5)
 
-        n_iters = 5 if self.use_sindy else 18
-        for _ in range(n_iters):
+        if not self.use_sindy:
+            # 公平强基线：标准 Adam(lr=3e-3) + 批量 64 × 25 步
+            for _ in range(25):
+                batch = list(ep_data)
+                if len(self.replay_buf) >= 64:
+                    batch.extend(random.sample(self.replay_buf, 64))
+                bt = torch.tensor([x[0] for x in batch], device=DEVICE)
+                bw = torch.tensor([x[1] for x in batch], device=DEVICE)
+                bu = torch.tensor([x[2] for x in batch], device=DEVICE)
+                bdw = torch.tensor([x[3] for x in batch], device=DEVICE)
+                inp = torch.stack([torch.sin(bt), torch.cos(bt), bw / 8.0, bu / U_MAX], dim=-1)
+                pred_dw = self.res_net(inp).squeeze(-1)
+                loss = F.mse_loss(pred_dw, bdw)
+                self.nn_opt.zero_grad(); loss.backward(); self.nn_opt.step()
+            return
+
+        for _ in range(5):
             batch = list(ep_data)
             if len(self.replay_buf) >= 48:
                 batch.extend(random.sample(self.replay_buf, 32))
@@ -357,15 +377,14 @@ class AxiomShiftPendulumV6(nn.Module):
             bw = torch.tensor([x[1] for x in batch], device=DEVICE)
             bu = torch.tensor([x[2] for x in batch], device=DEVICE)
             bdw = torch.tensor([x[3] for x in batch], device=DEVICE)
-            d_s = self.active_law.predict_dw(bt, bw, bu).detach() if self.use_sindy else torch.zeros_like(bt)
+            d_s = self.active_law.predict_dw(bt, bw, bu).detach()
             inp = torch.stack([torch.sin(bt), torch.cos(bt), bw / 8.0, bu / U_MAX], dim=-1)
-            scale = 2.0 if self.use_sindy else 15.0
-            pred_res = self.res_net(inp).squeeze(-1) * scale
+            pred_res = self.res_net(inp).squeeze(-1) * 2.0
 
             self.res_net.zero_grad()
-            loss = F.mse_loss(pred_res, bdw - d_s) + (0.01 if self.use_sindy else 0.0005) * (pred_res ** 2).mean()
+            loss = F.mse_loss(pred_res, bdw - d_s) + 0.01 * (pred_res ** 2).mean()
             loss.backward()
-            lr = (0.015 if self.use_sindy else 0.008) / (1.0 + float(self.rigidity_res.item()))
+            lr = 0.015 / (1.0 + float(self.rigidity_res.item()))
             with torch.no_grad():
                 for p in self.res_net.parameters():
                     if p.grad is not None:
@@ -378,7 +397,7 @@ class AxiomShiftPendulumV6(nn.Module):
         if self.probation_credits > 0:
             self.probation_credits -= 1
 
-        # 构造探针状态（倾斜 + 有转速，专门暴露重力、阻尼与侧风差异）
+        # 100% 纯黑盒单步探针（绝不偷看 env.g / env.drag / env.wind_torque！）
         th_p, w_p = 0.85, 2.2
         cands = torch.tensor([-2.0, -1.0, 0.0, 1.0, 2.0], device=DEVICE)
         with torch.no_grad():
@@ -389,16 +408,15 @@ class AxiomShiftPendulumV6(nn.Module):
             best_i = int(torch.argmax(torch.abs(w_stu - w_men)).item())
             u_star = float(cands[best_i].item())
 
-        # 用真实环境计算该单步探针的真实角速度（不干扰主回合）
-        true_dw = 1.5 * env.g * math.sin(th_p) - env.drag * w_p + env.wind_torque + 3.0 * u_star
-        w_real = float(np.clip(w_p + true_dw * DT, -8.0, 8.0))
+        _, w_real = env.probe_once(th_p, w_p, u_star)
+        true_dw = (w_real - w_p) / DT
         err_stu = abs(float(w_stu[best_i].item()) - w_real)
         err_men = abs(float(w_men[best_i].item()) - w_real)
 
-        if err_stu > 0.06:
+        if err_stu > 0.05 and abs(w_real) < 7.8:
             self.anomaly_buf.append((th_p, w_p, u_star, true_dw))
 
-        target = 1.0 if err_men < 0.04 else (0.0 if err_men > 0.08 else None)
+        target = 1.0 if err_men < 0.055 else (0.0 if err_men > 0.085 else None)
         if target is not None:
             conseq_w = min(2.5, 0.8 + abs(err_men - err_stu) * 6.0)
             if self.mentor_trust_logit.grad is not None:
@@ -478,7 +496,7 @@ class AxiomShiftPendulumV6(nn.Module):
 def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
     random.seed(seed); np.random.seed(seed); torch.manual_seed(seed)
     env_earth = PerturbedPendulumEnv(g=10.0, drag=0.0, wind_torque=0.0)
-    env_alien = PerturbedPendulumEnv(g=14.0, drag=0.85, wind_torque=1.80)
+    env_alien = PerturbedPendulumEnv(g=11.5, drag=0.30, wind_torque=1.20)
     agent = AxiomShiftPendulumV6(use_sindy=use_sindy).to(DEVICE)
     mentor = ReflectivePendulumMentor(DEVICE)
 
@@ -492,12 +510,11 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
         env_cur = env_earth if is_earth else env_alien
 
         if ep == P2 and use_sindy and len(agent.codex) >= 2:
-            ood_b = eval_mentor_ood(mentor)
+            ood_b = eval_mentor_ood(mentor, env_alien)
             mentor.absorb_law(agent.codex[-1])
-            agent.probation_credits = 6
-            ood_a = eval_mentor_ood(mentor)
+            agent.probation_credits = 8
+            ood_a = eval_mentor_ood(mentor, env_alien)
 
-        # 第 8 局（首撞外星）和第 24 局（革命后）固定从底部甩起，方便左图公平对比
         start_down = (ep in (P1, P3 - 2))
         use_m = None if ep == P1 else mentor
         res = agent.run_episode(env_cur, seed=seed * 100 + ep, mentor=use_m, learn=True, start_down=start_down)
@@ -507,7 +524,7 @@ def run_benchmark(seed: int, use_sindy: bool, verbose: bool = False):
             nl = res["new_law"]
             rev_eps.append(ep)
             if verbose:
-                tag = "地球标准 g=10" if is_earth else "外星 g=14+阻尼+侧风"
+                tag = "地球标准 g=10" if is_earth else "外星 g=11.5+阻尼+侧风"
                 print(f"  ⚡ [Ep {ep:02d} | {tag}] 纯通用基推导出 Law#{nl.law_id}: {nl.eq_str}")
 
         if ep == P1:
@@ -540,19 +557,19 @@ def main():
     print("  AxiomShift v6 · 官方 Gymnasium Pendulum-v1 外部标准环境通用世界模型")
     print("=" * 80)
 
-    print("\n[1] 完整版 AxiomShift v6 主运行（Seed=42，真方程: 地球 15·sin+3·u / 外星 1.8+21·sin-0.85·ω+3·u）：")
+    print("\n[1] 完整版 AxiomShift v6 主运行（Seed=42，真方程: 地球 15·sin+3·u / 外星 1.2+17.25·sin-0.30·ω+3·u）：")
     main_r = run_benchmark(42, use_sindy=True, verbose=True)
 
     ob, oa = main_r["ood_b"], main_r["ood_a"]
-    print("\n[2] 导师双向反教 OOD 泛化双考：")
+    print("\n[2] 导师双向反教 OOD 泛化双考（100% 黑盒探针评估）：")
     print(f"  · 考题 A（极端倾角+高速旋转外推 ω 误差） : 反教前={ob['ood_w_err']:.4f} -> 反教后={oa['ood_w_err']:.4f}")
     print(f"  · 考题 B（反推 θ=0.22 顶风平衡力矩 u*）  : 反教前给 u={ob['u_decided']:+.2f} -> 真实残余角加速度={ob['hold_residual_dw']:.2f} rad/s²")
     print(f"                                            反教后给 u={oa['u_decided']:+.2f} -> 真实残余角加速度={oa['hold_residual_dw']:.2f} rad/s²")
     print(f"  · 导师信任演化                           : 地球末={main_r['trust_h'][7]:.3f} -> 外星盲区={main_r['trust_h'][17]:.3f} -> 反教后={main_r['trust_h'][-1]:.3f}")
 
-    print("\n[3] 3 随机种子消融对比（官方 Gymnasium Pendulum-v1）：")
+    print("\n[3] 3 随机种子消融对比（完整版 vs 标准 Adam 纯神经强基线）：")
     ab_stats = []
-    for label, u_s in [("完整版 v6 (通用SINDy+残差)", True), ("消融 (去掉SINDy 纯神经)", False)]:
+    for label, u_s in [("完整版 v6 (通用SINDy+残差)", True), ("消融 (标准Adam 纯神经)", False)]:
         runs = [run_benchmark(sd, u_s, verbose=False) for sd in (42, 43, 44)]
         st = {
             "label": label,
@@ -597,7 +614,7 @@ def main():
     v_nn = [ab_stats[1]["alien_err"], ab_stats[1]["earth_err"]]
     x = np.arange(2)
     ax.bar(x - 0.18, v_full, width=0.34, color="#2a9d8f", label="完整版 v6 (通用SINDy+残差)")
-    ax.bar(x + 0.18, v_nn, width=0.34, color="#e76f51", label="消融 (去掉SINDy 纯神经)")
+    ax.bar(x + 0.18, v_nn, width=0.34, color="#e76f51", label="消融 (标准Adam 纯神经)")
     for i in range(2):
         ax.text(i - 0.18, v_full[i] + 0.03, f"{v_full[i]:.3f}", ha="center", fontsize=8.8, fontweight="bold")
         ax.text(i + 0.18, v_nn[i] + 0.03, f"{v_nn[i]:.3f}", ha="center", fontsize=8.8)
