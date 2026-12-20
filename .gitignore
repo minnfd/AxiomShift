@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# 大体积预训练/整机权重（仅保留几十 KB 的轻量化世界模型权重）
+*v1.pt
+*v2.pt
+*v3.pt
+*v3_4.pt
+*.safetensors
+*.bin
+
+# 系统与编辑器缓存
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+~$*.docx

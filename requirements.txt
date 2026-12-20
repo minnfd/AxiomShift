@@ -1,0 +1,6 @@
+torch>=2.1.0
+numpy>=1.24.0
+matplotlib>=3.7.0
+# 仅在运行真实 Qwen2.5-3B-Instruct 导师实验时需要：
+transformers>=4.43.0
+accelerate>=0.30.0
