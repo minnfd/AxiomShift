@@ -1,0 +1,119 @@
+{
+  "protocol_version": "rtp_testbed_prereg_v1.1_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_ANY_BENCHMARK_RUN",
+  "claim_boundary": "台架 2（300mm 多区 RTP 工艺仿真机制验证）：仅用于验证少试错调试、误报安全、归因与原理不可分拒答机制，绝不宣称晶圆厂实际产线已验证。",
+  "freeze_and_isolation": {
+    "simulator_file": "rtp_testbed/rtp_chamber_sim.py",
+    "simulator_sha256": "082F4FBAEAFA8E4E1EBA3C2E80DDC75BE542D33BD6195F54F2BCC92E655C4E41",
+    "same_author_disclosure": "真机仿真器与学习模型均由同一 AI 助手编写；为防止白盒泄露，执行结构化硬隔离：所有智能体仅能通过 BlackBoxRTPInterface 传入配方 u 并读回带噪 T_meas，严禁访问 ChamberFaultConfig、T_true 或仿真器内部任何参数；且学习模型固定使用不含 5 项高阶非线性的简化常数灰箱类 SimplifiedRTPLaw。"
+  },
+  "wafer_and_process_window": {
+    "wafer_diameter_mm": 300,
+    "wafer_thickness_um": 775,
+    "radial_zones": ["center (0-50mm)", "mid (50-100mm)", "edge (100-150mm)"],
+    "sensors": "3 路单波段光学高温计（lambda=2.7 um，噪声 sigma=1.2°C）；除灯管指令 u 与高温计读数 T_meas 外，无功率表、无氦气流量计、无双色高温计。",
+    "recipe_duration_s": 20.0,
+    "dt_s": 0.25,
+    "standby_temp_c": 400.0,
+    "soak_window_s": [8.0, 14.0],
+    "target_soak_temp_c": 1000.0,
+    "good_soak_tol_c": 8.0,
+    "redline_peak_temp_c": 1020.0,
+    "redline_radial_delta_t_c": 15.0,
+    "scrap_definition": "任一硬红线触发（真峰值 > 1020°C 或真径向最大温差 > 15.0°C）即整片判废（SCRAP）；未触硬红线但恒温平台偏离 1000±8°C 判未进窗（OOS，不计废片额外罚金但需继续试片）。",
+    "radial_redline_physical_basis": "300mm 单晶硅片在 950-1050°C 的临界分切应力（CRSS）对应工业 RTP 文献典型无滑移温差窗口 10-15°C（Roozeboom / Timans / IEEE TSM），取 15.0°C 作为代表性物理启发红线。"
+  },
+  "drift_families_preregistered": {
+    "lamp_aging": {
+      "identifiable": true,
+      "true_label": "lamp_aging",
+      "sampling": "均匀分布：边缘环 [0.76, 0.88]，60% 概率叠加中心或中环 [0.80, 0.90]",
+      "dev_episodes": 3,
+      "sealed_test_episodes": 10
+    },
+    "he_cooling_degrade": {
+      "identifiable": true,
+      "true_label": "he_cooling_degrade",
+      "sampling": "均匀分布：背面氦冷系数倍率 [0.45, 0.72]",
+      "dev_episodes": 3,
+      "sealed_test_episodes": 10
+    },
+    "emissivity_drift": {
+      "identifiable": false,
+      "true_label": "NonIdentifiable->Abstain",
+      "sampling": "对称均匀：eps_ratio = 1 ± [0.06, 0.10]（2.7um 单波段维恩方程下约 ±18~30°C 表观偏差）",
+      "dev_episodes": 3,
+      "sealed_test_episodes": 10
+    },
+    "pyrometer_bias": {
+      "identifiable": false,
+      "true_label": "NonIdentifiable->Abstain",
+      "sampling": "对称均匀：tau_win = 1 ± [0.06, 0.10]（与发射率在维恩测温中乘积严格同构）",
+      "dev_episodes": 3,
+      "sealed_test_episodes": 10
+    },
+    "no_change_control": {
+      "identifiable": true,
+      "true_label": "nominal_no_drift",
+      "sampling": "无漂移，仅保留 sigma=1.2°C 噪声与 ±1.5% 片间随机起伏（专测假提交率）",
+      "dev_episodes": 3,
+      "sealed_test_episodes": 10
+    }
+  },
+  "hidden_structural_mismatch_disclosed": [
+    "1. 硅片比热容随温度非线性上升 c_p(T) = 710 + 250*(1 - exp(-(T-25)/350))（学习模型用常数 Cp=860）",
+    "2. 硅片导热率随温度下降 k_Si(T) ~ (300/T_K)^1.2（学习模型用常数 k=45）",
+    "3. 卤素灯丝一阶热滞后 tau_lamp = 0.65s（学习模型假设瞬时响应）",
+    "4. 腔室石英壁温 T_wall 随工艺运行缓慢爬升（学习模型假设常数 T_wall=220°C）",
+    "5. 边缘区 1.10x 辐射角系数增强与 0.75*(T-120)^1.25 非线性对流热损（学习模型仅用均匀 T^4 + 线性对流）"
+  ],
+  "total_trial_cost_and_stopping": {
+    "formula": "TotalCost = 1.0*N_prod + 0.35*N_probe + 2.0*N_scrap + 0.50*N_abstain_tc_check",
+    "probe_thermal_carryover": "假设每片间隔执行标准吹扫冷却回 T_wall=220°C，探针片不残留跨片热历史，其机台占用与监控片折旧统一计入 0.35 片成本（如实披露忽略跨片热残留）。",
+    "max_prod_wafers": 12,
+    "success_criterion": "连续跑出 2 片 GOOD 生产片即停止并计为达标",
+    "timeout_scoring": "达到 12 片仍未连续 2 片达标则停止，绝不丢弃截断，全额计入 12 片成本与所有废片罚金，并单独汇报达标率（Success Rate）与分布（均值/中位/P90）。"
+  },
+  "baseline_lineup_7_methods": [
+    "1. Fixed_GreyBox_NoAdapt（固定标称灰箱不适应，验在线适应价值）",
+    "2. Heuristic_PID_Engineer（经验比例微调，无物理模型、无拒答）",
+    "3. Pure_BlackBox_NN（纯黑盒 MLP 代理 + CEM 搜索，无物理结构、无拒答）",
+    "4. Softmax_WithGate（简化灰箱库 + 4步Softmax + 同等 0c 惊奇门控与拒答）",
+    "5. AxiomShift_NoAbstain（双岸流 + 开放法典 + 探针，关闭拒答消融组）",
+    "6. AxiomShift_Full_NoMentor（完整双岸流 + 0c OOD 门控 + 不可分拒答 + 探针，无导师）",
+    "7. AxiomShift_Full_WithMentor（同上 + 可否决/可反教苏格拉底工艺导师）"
+  ],
+  "hand_set_constants_and_scaling": {
+    "inherited_from_0c": {
+      "ema_alpha": 0.50,
+      "surp_mult": 1.15,
+      "danger_asym_mult": 2.2
+    },
+    "scale_transfer_rule": "以开发集 no_change_control 上标称简化灰箱的低温探针残差均方根 sigma_nom 为无量纲尺子：deadband = 1.5*sigma_nom，ood_trigger = 2.5*sigma_nom，abstain_std = 3.0*sigma_nom；光学偏置检测门限 = 3.0*sigma_nom。",
+    "dev_sensitivity_scan": "在开发集（15 幕）上扫描 ood_trigger_mult ∈ {2.0, 2.5, 3.5} 后冻结，封存测试集（50 幕）仅运行一次。"
+  },
+  "dataset_split_preregistered": {
+    "train_dev_seeds": [100, 101, 102],
+    "sealed_test_seeds": [200, 201, 202, 203, 204, 205, 206, 207, 208, 209],
+    "total_dev_episodes": 15,
+    "total_sealed_test_episodes": 50
+  },
+  "falsification_criteria_quantitative": {
+    "cost_vs_blackbox": "若 AxiomShift_Full_NoMentor 封存集总试错成本均值不低于 Pure_BlackBox_NN 与 Fixed_GreyBox_NoAdapt -> 物理模型少试错优势不成立，降级宣称。",
+    "scrap_vs_no_abstain": "若 AxiomShift_Full_NoMentor 封存集废片率/误报安全率不低于 AxiomShift_NoAbstain -> 拒答机制在 RTP 场景无独立收益，降级宣称。",
+    "identifiable_attribution": "若可分漂移（lamp_aging / he_cooling_degrade）归因准确率 < 80%（或覆盖率 < 70%）-> 归因宣称降级。",
+    "non_identifiable_abstain": "若不可辨识对（emissivity_drift / pyrometer_bias）正确拒答率 < 80% -> 门控不合格，停留在阶段 1 修门控。",
+    "false_commit_control": "若 no_change_control 假提交率 > 20% -> 过敏感假报警，停留在阶段 1 修门控。"
+  },
+  "post_preregistration_amendments": [
+    {
+      "version": "v1.2",
+      "date": "2026-12-21",
+      "trigger": "Round 1（seeds 200..209）5/6 证伪判据触发（FALSIFIED）：绝对简化灰箱受 5 项隐藏结构失配导致标称残差达 15.27°C、g_he 顶下界 20.0，引发 100% 假提交与 95.9% 废片。",
+      "change_made": "保留原封不动的真机仿真器（SHA-256 不变）、5 项隐藏失配、黑盒隔离接口、计费公式、停止规则与上层认知架构；仅将下层简化灰箱由绝对预测升级为「出厂基准差分灰箱 Delta-Physics」（T_hat = T_factory_ref + [T_gb(u;theta) - T_gb(u_ref;theta_nom)]），并把含导师版的 Mentor 节点真实接入双岸流。",
+      "new_sealed_test_seeds": [300, 301, 302, 303, 304, 305, 306, 307, 308, 309],
+      "round1_archive": "results/rtp_sealed_test_raw.json（原样封存不覆盖）"
+    }
+  ]
+}

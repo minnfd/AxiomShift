@@ -1,0 +1,71 @@
+{
+  "protocol_version": "rtp_v10_1_continuous_stream_prereg_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_V10_1_RUN",
+  "claim_boundary": "台架 2（300mm 多区 RTP 15 片批产仿真机制验证，含 5 项隐藏结构失配）：仅验证连续可滑动经验流、计费探针与原理不可分拒答机制，绝不宣称晶圆厂实际产线已验证。",
+  "simulator_freeze": {
+    "file": "rtp_testbed/rtp_chamber_sim.py",
+    "sha256": "082F4FBAEAFA8E4E1EBA3C2E80DDC75BE542D33BD6195F54F2BCC92E655C4E41",
+    "sensors": "3 路单波段光学高温计（lambda=2.7 um，高斯噪声 sigma=1.2°C）；除灯管指令 u 与高温计读数 T_meas 外，无功率表、无氦气流量计、无双色高温计。",
+    "hidden_structural_mismatch": "真机内 5 项高阶非线性（c_p(T)、k_Si(T)、0.65s 灯丝滞后、T_wall 爬升、边缘 1.10x 辐射与 1.25 次方对流热损）对全部学习模型严格保密。"
+  },
+  "process_window_and_redlines": {
+    "target_soak_c": 1000.0,
+    "good_soak_tol_c": 8.0,
+    "redline_peak_c": 1020.0,
+    "redline_radial_delta_t_c": 15.0,
+    "radial_redline_basis": "300mm 单晶硅片在 950-1050°C 快速退火区间临界分切应力（CRSS ~10-15 MPa）对应工业 RTP 文献典型无滑移温差窗口 10-15°C（Roozeboom / Timans / IEEE TSM），取 15.0°C 作为代表性物理启发判废红线。",
+    "scrap_definition": "任一硬红线触发（峰值 > 1020°C 或最大径向温差 > 15.0°C）即整片判废（SCRAP）；未触硬红线但平台均温偏离 1000±8°C 判未进窗（OOS）。"
+  },
+  "lot_cost_formula": {
+    "formula": "LotPenaltyCost = 1.0*N_oos + 3.0*N_scrap + 0.35*N_probe + 0.50*N_abstain_tc",
+    "weight_justifications": {
+      "1.0_oos": "未进工艺窗需返工/降级，计 1.0 片标准损失",
+      "3.0_scrap": "触发滑移位错或结深超温红线导致整片物理报废不可逆损失，计 3.0 片惩罚",
+      "0.35_probe": "安全低温诊断探针片（400-580°C）不烧片但占用机台时间(~0.20)并损耗监控片(~0.15)，绝非免费",
+      "0.50_abstain_tc": "识别出单高温计原理不可分光学漂移后停线呼叫离线热电偶片标定成本，计 0.50 片"
+    }
+  },
+  "post_preregistration_amendments_v10_1": {
+    "previous_archive_preserved": "results/rtp_v10_continuous_stream_sealed.json（v10 原版 seeds 500..507 完整保留不覆盖）",
+    "changes": [
+      "1. Bugfix #1（光学雅可比清零 Bug）：移除模拟维恩方程中 abs(opt_prod - 1.0) > 1e-6 分支，避免 scipy.least_squares 在 x0=1.0 处 1.49e-8 步长数值梯度恒为 0。",
+      "2. Bugfix #2（温标对齐）：批产死区与突跳门限改用开发集 1000°C 健康生产片残差尺子 sigma_nom_prod（替代低温探针尺子 1.74°C），消除跨温标假提交。",
+      "3. 接通计费低温探针与真实 pred_safe：生产片遭遇非主干突跳（rmse > step_thresh）时停线执行 1 片计费低温探针（0.35）做纯净物理/光学诊断；高不确定度或未解 OOD 帧如实输出 pred_safe=False，使误报安全率与废片率解耦。",
+      "4. 补齐 7 组完整对照：新增 AxiomShift_v10_NoAbstain（严格隔离拒答独立价值）与 Pure_BlackBox_NN（纯黑盒基线），同时给 Discrete_Softmax_Codex 装备同等修复后的探针与光学拒答门控。",
+      "5. 全新封存测试集：seeds 600..607（40 批 × 15 片 = 600 片/方法），绝不以任何预期数字作调参目标，仅一次性运行验收。"
+    ]
+  },
+  "lot_scenarios_5_families": {
+    "wafers_per_lot": 15,
+    "dev_seeds": [400, 401, 402],
+    "sealed_test_seeds": [600, 601, 602, 603, 604, 605, 606, 607],
+    "total_sealed_lots": 40,
+    "total_sealed_wafers_per_method": 600
+  },
+  "contenders_7_methods": [
+    "1. Fixed_Nominal（不适应基线）",
+    "2. Heuristic_PID（每片经验比例微调，无物理模型、无拒答）",
+    "3. Pure_BlackBox_NN（纯黑盒 MLP 代理 + 在线 Adam + CEM，无物理结构、无拒答）",
+    "4. Discrete_Softmax_Codex（离散法典 + 4步Softmax + 同等计费探针与光学不可分拒答）",
+    "5. Naive_Continuous_EKF（无主干秒回、无探针、无光学拒答的纯连续滑动消融）",
+    "6. AxiomShift_v10_NoAbstain（连续可滑动流 + 主干秒回 + 计费探针，仅关闭光学拒答消融）",
+    "7. AxiomShift_v10_Full（完整版：连续可滑动流 + 高优先级主干秒回 + 2.2x 危险非对称 + 计费探针 + 光学锁流拒答）"
+  ],
+  "falsification_criteria_quantitative": {
+    "beat_discrete_softmax_gradual_and_pm": "在 gradual_lamp_aging + he_drift_then_pm_snap 上，v10_Full 批均代价必须低于 Discrete_Softmax_Codex 且总良品率更高。",
+    "beat_noabstain_on_scrap_and_cost": "v10_Full 总代价与废片率必须低于 AxiomShift_v10_NoAbstain（直接隔离证明拒答的独立价值）。",
+    "beat_naive_ekf_pid_blackbox_fixed": "v10_Full 总代价与误报安全废片率必须优于 Naive_Continuous_EKF、Heuristic_PID、Pure_BlackBox_NN、Fixed_Nominal。",
+    "nonid_abstain_ge_85pct": "在 optical_nonid_drift 上，正确触发 NonIdentifiable->Abstain 锁流拒答率 >= 85%。",
+    "false_commit_le_15pct": "在 no_change_control 上，误偏离主干/假提交率 <= 15%。"
+  },
+  "post_preregistration_amendments_v10_2": {
+    "previous_archive_preserved": "results/rtp_v10_1_sealed_test_raw.json（v10.1 seeds 600..607 完整保留不覆盖）",
+    "trigger": "v10.1 过了 3/5 条判据，但无漂移假提交（62.5%）与光学不可分拒答（62.5%）两项未过线。",
+    "changes": [
+      "1. 主干抗随机抖动升级：利用零均值片间起伏正负抵消、真实物理漂移同号累积的物理性质，用有符号残差滑动均值（signed_ema）守卫中心高优先级主干，避免单片随机噪声触发假提交；同时略微抑制连续滑动追噪振荡。",
+      "2. 光学待机物理不变量前置拦截（公平同时装备给 Discrete_Softmax 与 v10.2）：任何灯管/氦冷漂移都不可能在 t=0 未开灯（400°C待机）时把表观初温偏离 > 4.2°C（>3.5 sigma 噪声）；一旦触发该待机不变量或大突跳，立刻停线跑 1 片计费低温探针做光学不可分诊断，防止小幅光学偏置溜进连续滑动。",
+      "3. 全新封存测试集：seeds 700..707（40 批 × 15 片 = 600 片/方法，共 4,200 片），仅一次性运行验收。"
+    ]
+  }
+}

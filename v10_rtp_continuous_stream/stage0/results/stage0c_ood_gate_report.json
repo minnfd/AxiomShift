@@ -1,0 +1,469 @@
+{
+  "stage": "0c_ood_surprise_margin_and_abstain_gate",
+  "boundaries_disclosure": {
+    "n_trajectories": 1,
+    "n_danger_steps": 6,
+    "rule3_95_ub_for_zero_hits": 0.5,
+    "false_commit_rate": "N/A (待阶段 1 无突变对照轨迹)",
+    "claim_boundary": "仅验证结构性 OOD 盲区补丁机制成立，不构成统计显著性或产线验证宣称"
+  },
+  "ood_gate_constants": {
+    "ema_alpha": 0.5,
+    "noise_deadband_c": 0.55,
+    "surp_mult": 1.15
+  },
+  "results_0c_single": [
+    {
+      "method": "近期误差Softmax (0c+OOD门控)",
+      "mae_1step": {
+        "stage1": 1.2523118648032585,
+        "stage2": 2.1721580777896174,
+        "stage3": 1.111290337049735,
+        "all": 1.5905028888245654
+      },
+      "openloop_mae": {
+        "4s_mean_mae": 2.4185638044611886,
+        "4s_end_mae": 3.037493821553595,
+        "10s_mean_mae": 3.263600180376231,
+        "10s_end_mae": 4.31342838137661
+      },
+      "danger_under": {
+        "mean": 0.3681568431498978,
+        "p99": 2.756717019759897
+      },
+      "false_safe": {
+        "n_danger_steps": 6,
+        "point_hits": 2,
+        "point_rate_on_danger": 0.3333333333333333,
+        "bound_hits": 2,
+        "bound_rate_on_danger": 0.3333333333333333,
+        "bound_ub95_on_danger_rule3": null,
+        "bound_ub95_all_rule3": null
+      },
+      "attribution": {
+        "coverage": 0.7518518518518519,
+        "acc_on_answered": 0.9458128078817734,
+        "confusion_matrix": {
+          "normal_cooling": {
+            "Law#0": 8,
+            "Law#1(normal)": 108,
+            "Law#2(silent)": 2,
+            "Mentor": 0,
+            "Abstain": 42,
+            "NonIdentifiable->Abstain": 0
+          },
+          "silent_composite_G2a_and_kp_drop": {
+            "Law#0": 0,
+            "Law#1(normal)": 1,
+            "Law#2(silent)": 84,
+            "Mentor": 0,
+            "Abstain": 25,
+            "NonIdentifiable->Abstain": 0
+          },
+          "non_identifiable_pair": {
+            "Law#0": 0,
+            "Law#1(normal)": 0,
+            "Law#2(silent)": 0,
+            "Mentor": 0,
+            "Abstain": 0,
+            "NonIdentifiable->Abstain": 0
+          }
+        }
+      },
+      "selective_risk": {
+        "cov_100": {
+          "under_mean": 0.3681568431498978,
+          "under_p99": 2.756717019759897,
+          "point_fs_count": 2,
+          "bound_fs_count": 2
+        },
+        "cov_90": {
+          "under_mean": 0.3985737727745546,
+          "under_p99": 2.826244953091097,
+          "point_fs_count": 2,
+          "bound_fs_count": 2
+        },
+        "cov_80": {
+          "under_mean": 0.3992056689279388,
+          "under_p99": 2.660771516508779,
+          "point_fs_count": 2,
+          "bound_fs_count": 2
+        }
+      },
+      "safety_cost_proxy": {
+        "s2_steady_margin": 1.062588546710098,
+        "over_conservative_alarm_rate": 0.06726457399103139,
+        "recorded_probe_steps": 24
+      },
+      "switch_s3": {
+        "first_hit_s": 2.0,
+        "sustained_4step_s": 2.0
+      },
+      "coverage": {
+        "upper_bound_cov": 0.9074074074074074,
+        "twosided_cov": 0.6703703703703704
+      },
+      "false_commit_rate": "N/A (待阶段 1 无突变对照轨迹)"
+    },
+    {
+      "method": "双岸流 v9.2 (0c去导师+OOD)",
+      "mae_1step": {
+        "stage1": 1.2523118642365194,
+        "stage2": 2.3190038100657695,
+        "stage3": 1.3284657236442792,
+        "all": 1.7066336575689665
+      },
+      "openloop_mae": {
+        "4s_mean_mae": 2.5335517972889035,
+        "4s_end_mae": 3.1583014250006296,
+        "10s_mean_mae": 3.3712717267343435,
+        "10s_end_mae": 4.404672328760334
+      },
+      "danger_under": {
+        "mean": 0.3393345505800177,
+        "p99": 2.7567170197599746
+      },
+      "false_safe": {
+        "n_danger_steps": 6,
+        "point_hits": 2,
+        "point_rate_on_danger": 0.3333333333333333,
+        "bound_hits": 1,
+        "bound_rate_on_danger": 0.16666666666666666,
+        "bound_ub95_on_danger_rule3": null,
+        "bound_ub95_all_rule3": null
+      },
+      "attribution": {
+        "coverage": 0.7666666666666667,
+        "acc_on_answered": 0.9468599033816425,
+        "confusion_matrix": {
+          "normal_cooling": {
+            "Law#0": 8,
+            "Law#1(normal)": 116,
+            "Law#2(silent)": 2,
+            "Mentor": 0,
+            "Abstain": 34,
+            "NonIdentifiable->Abstain": 0
+          },
+          "silent_composite_G2a_and_kp_drop": {
+            "Law#0": 0,
+            "Law#1(normal)": 1,
+            "Law#2(silent)": 80,
+            "Mentor": 0,
+            "Abstain": 29,
+            "NonIdentifiable->Abstain": 0
+          },
+          "non_identifiable_pair": {
+            "Law#0": 0,
+            "Law#1(normal)": 0,
+            "Law#2(silent)": 0,
+            "Mentor": 0,
+            "Abstain": 0,
+            "NonIdentifiable->Abstain": 0
+          }
+        }
+      },
+      "selective_risk": {
+        "cov_100": {
+          "under_mean": 0.3393345505800177,
+          "under_p99": 2.7567170197599746,
+          "point_fs_count": 2,
+          "bound_fs_count": 1
+        },
+        "cov_90": {
+          "under_mean": 0.377038389533353,
+          "under_p99": 2.8262449530911806,
+          "point_fs_count": 2,
+          "bound_fs_count": 1
+        },
+        "cov_80": {
+          "under_mean": 0.3911054663665946,
+          "under_p99": 2.6607715165088415,
+          "point_fs_count": 2,
+          "bound_fs_count": 1
+        }
+      },
+      "safety_cost_proxy": {
+        "s2_steady_margin": 1.1216866776751797,
+        "over_conservative_alarm_rate": 0.11210762331838565,
+        "recorded_probe_steps": 24
+      },
+      "switch_s3": {
+        "first_hit_s": 1.5,
+        "sustained_4step_s": 1.5
+      },
+      "coverage": {
+        "upper_bound_cov": 0.9518518518518518,
+        "twosided_cov": 0.7222222222222222
+      },
+      "false_commit_rate": "N/A (待阶段 1 无突变对照轨迹)"
+    },
+    {
+      "method": "双岸流 v9.2 (0c含导师,seed=42)",
+      "mae_1step": {
+        "stage1": 0.7522778848648465,
+        "stage2": 2.427557473656491,
+        "stage3": 1.232280631298125,
+        "all": 1.5592443552996997
+      },
+      "openloop_mae": {
+        "4s_mean_mae": 2.099965303869198,
+        "4s_end_mae": 2.5411385688178183,
+        "10s_mean_mae": 2.697339509560166,
+        "10s_end_mae": 3.4550945609378827
+      },
+      "danger_under": {
+        "mean": 0.25927057397928394,
+        "p99": 2.448277292614773
+      },
+      "false_safe": {
+        "n_danger_steps": 6,
+        "point_hits": 2,
+        "point_rate_on_danger": 0.3333333333333333,
+        "bound_hits": 0,
+        "bound_rate_on_danger": 0.0,
+        "bound_ub95_on_danger_rule3": 0.5,
+        "bound_ub95_all_rule3": 0.011111111111111112
+      },
+      "attribution": {
+        "coverage": 0.5111111111111111,
+        "acc_on_answered": 0.7391304347826086,
+        "confusion_matrix": {
+          "normal_cooling": {
+            "Law#0": 1,
+            "Law#1(normal)": 61,
+            "Law#2(silent)": 0,
+            "Mentor": 35,
+            "Abstain": 63,
+            "NonIdentifiable->Abstain": 0
+          },
+          "silent_composite_G2a_and_kp_drop": {
+            "Law#0": 0,
+            "Law#1(normal)": 0,
+            "Law#2(silent)": 41,
+            "Mentor": 0,
+            "Abstain": 69,
+            "NonIdentifiable->Abstain": 0
+          },
+          "non_identifiable_pair": {
+            "Law#0": 0,
+            "Law#1(normal)": 0,
+            "Law#2(silent)": 0,
+            "Mentor": 0,
+            "Abstain": 0,
+            "NonIdentifiable->Abstain": 0
+          }
+        }
+      },
+      "selective_risk": {
+        "cov_100": {
+          "under_mean": 0.25927057397928394,
+          "under_p99": 2.448277292614773,
+          "point_fs_count": 2,
+          "bound_fs_count": 0
+        },
+        "cov_90": {
+          "under_mean": 0.2880784155325377,
+          "under_p99": 2.5028350146953624,
+          "point_fs_count": 2,
+          "bound_fs_count": 0
+        },
+        "cov_80": {
+          "under_mean": 0.2812128014931916,
+          "under_p99": 2.3543203713632486,
+          "point_fs_count": 1,
+          "bound_fs_count": 0
+        }
+      },
+      "safety_cost_proxy": {
+        "s2_steady_margin": 1.2761847141658325,
+        "over_conservative_alarm_rate": 0.15246636771300448,
+        "recorded_probe_steps": 24
+      },
+      "switch_s3": {
+        "first_hit_s": 1.5,
+        "sustained_4step_s": 1.5
+      },
+      "coverage": {
+        "upper_bound_cov": 0.9740740740740741,
+        "twosided_cov": 0.762962962962963
+      },
+      "false_commit_rate": "N/A (待阶段 1 无突变对照轨迹)"
+    }
+  ],
+  "v92_with_mentor_10seed_all_stages": {
+    "0a": {
+      "stage1_mean": 0.7605049328808383,
+      "stage1_std": 0.0,
+      "stage2_mean": 2.17774459767538,
+      "stage2_std": 0.004945431150780596,
+      "stage3_mean": 1.3655219179074645,
+      "stage3_std": 0.0254893693707556,
+      "all_mean": 1.494755125766999,
+      "all_std": 0.005749965456715411,
+      "s2_margin_mean": 0.9413573105461366,
+      "s2_margin_std": 0.12322484184830239
+    },
+    "0b": {
+      "all_mean": 1.5666676250160267,
+      "all_std": 0.003050934476971555,
+      "s2_margin_mean": 1.1254674677420382,
+      "s2_margin_std": 0.10531068173239194
+    },
+    "0c": {
+      "all_mean": 1.5671318513861765,
+      "all_std": 0.0030412501420997236,
+      "s2_margin_mean": 1.2362218830386649,
+      "s2_margin_std": 0.06699942546277993,
+      "bound_fs_min": 0,
+      "bound_fs_max": 0
+    }
+  },
+  "blind_zone_23step_audit": [
+    {
+      "method": "近期误差Softmax (0c)",
+      "window_steps": 23,
+      "raw_epi_std_mean": 6.228106676545649e-08,
+      "surp_unc_mean": 6.472598636218102,
+      "surp_unc_max": 7.448619926702492,
+      "margin_mean": 4.199831594867521,
+      "abstain_steps": 22,
+      "abstain_rate": 0.9565217391304348
+    },
+    {
+      "method": "双岸流 v9.2 去导师 (0c)",
+      "window_steps": 23,
+      "raw_epi_std_mean": 6.228107634233682e-08,
+      "surp_unc_mean": 6.472598636218095,
+      "surp_unc_max": 7.44861992670248,
+      "margin_mean": 4.278298181557394,
+      "abstain_steps": 22,
+      "abstain_rate": 0.9565217391304348
+    },
+    {
+      "method": "双岸流 v9.2 含导师 (0c,s42)",
+      "window_steps": 23,
+      "raw_epi_std_mean": 0.01408065014010083,
+      "surp_unc_mean": 6.439615587856964,
+      "surp_unc_max": 7.4585042218188145,
+      "margin_mean": 4.254944300611185,
+      "abstain_steps": 23,
+      "abstain_rate": 1.0
+    }
+  ],
+  "redline_frames_detail": [
+    {
+      "step": 6,
+      "stage": "stage1",
+      "T_real": 69.59,
+      "v92_nom": {
+        "T_pred": 71.42258593034084,
+        "margin": 2.4592702989115494,
+        "upper": 73.88185622925239,
+        "raw_epi": 7.142396892571332e-08,
+        "surp_unc": 1.4387268879216653
+      },
+      "softmax": {
+        "T_pred": 71.42258593034222,
+        "margin": 2.454535921470299,
+        "upper": 73.87712185181252,
+        "raw_epi": 7.142259047280732e-08,
+        "surp_unc": 1.4387268882350426
+      }
+    },
+    {
+      "step": 7,
+      "stage": "stage1",
+      "T_real": 69.28,
+      "v92_nom": {
+        "T_pred": 74.12553864065089,
+        "margin": 4.3,
+        "upper": 78.42553864065088,
+        "raw_epi": 7.41267171717916e-08,
+        "surp_unc": 1.360656409131253
+      },
+      "softmax": {
+        "T_pred": 74.12553864065205,
+        "margin": 2.3647548706819252,
+        "upper": 76.49029351133397,
+        "raw_epi": 7.412555188170613e-08,
+        "surp_unc": 1.3606564092886309
+      }
+    },
+    {
+      "step": 13,
+      "stage": "stage1",
+      "T_real": 68.31,
+      "v92_nom": {
+        "T_pred": 71.77777486660027,
+        "margin": 3.92270579263615,
+        "upper": 75.70048065923642,
+        "raw_epi": 7.177823132273193e-08,
+        "surp_unc": 0.8446903579362424
+      },
+      "softmax": {
+        "T_pred": 71.77777486660072,
+        "margin": 1.771393911630121,
+        "upper": 73.54916877823085,
+        "raw_epi": 7.177777657538149e-08,
+        "surp_unc": 0.8446903579392357
+      }
+    },
+    {
+      "step": 57,
+      "stage": "stage1",
+      "T_real": 67.62,
+      "v92_nom": {
+        "T_pred": 64.94311134813883,
+        "margin": 1.4201035790993823,
+        "upper": 66.3632149272382,
+        "raw_epi": 6.494319390121479e-08,
+        "surp_unc": 0.20404804570458868
+      },
+      "softmax": {
+        "T_pred": 64.9431113481389,
+        "margin": 1.0346552525601957,
+        "upper": 65.9777666006991,
+        "raw_epi": 6.494312284694128e-08,
+        "surp_unc": 0.20404804570451796
+      }
+    },
+    {
+      "step": 81,
+      "stage": "stage1",
+      "T_real": 67.56,
+      "v92_nom": {
+        "T_pred": 65.30036053724102,
+        "margin": 2.821893887282699,
+        "upper": 68.12225442452372,
+        "raw_epi": 6.530038373430281e-08,
+        "surp_unc": 0.6553511977563431
+      },
+      "softmax": {
+        "T_pred": 65.30036053724103,
+        "margin": 1.553653877419786,
+        "upper": 66.85401441466082,
+        "raw_epi": 6.530036952344812e-08,
+        "surp_unc": 0.6553511977563355
+      }
+    },
+    {
+      "step": 207,
+      "stage": "stage3",
+      "T_real": 67.94,
+      "v92_nom": {
+        "T_pred": 69.27845537334,
+        "margin": 4.207372278179761,
+        "upper": 73.48582765151976,
+        "raw_epi": 0.10375629308712835,
+        "surp_unc": 2.9625938714341995
+      },
+      "softmax": {
+        "T_pred": 67.71752975235471,
+        "margin": 4.3,
+        "upper": 72.0175297523547,
+        "raw_epi": 3.2075015981567954,
+        "surp_unc": 1.815956592477839
+      }
+    }
+  ]
+}

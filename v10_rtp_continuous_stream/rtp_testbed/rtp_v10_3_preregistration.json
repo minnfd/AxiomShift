@@ -1,0 +1,43 @@
+{
+  "protocol_version": "rtp_v10_3_stage2_meta_prereg_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_V10_3_RUN",
+  "claim_boundary": "台架 2（300mm 多区 RTP 15 片批产仿真机制验证，含 5 项隐藏结构失配）：验证光学拒答后 TC 标定的正净收益、阶段 2 经验流常数元学习、以及相对强黑盒/PID/离散 Softmax/手写常数版的独立优势；绝不宣称产线已验证。",
+  "simulator_freeze": {
+    "file": "rtp_testbed/rtp_chamber_sim.py",
+    "sha256": "082F4FBAEAFA8E4E1EBA3C2E80DDC75BE542D33BD6195F54F2BCC92E655C4E41",
+    "sensors": "3 路单波段光学高温计（lambda=2.7 um，噪声 sigma=1.2°C）；无功率表/氦气流量计/双色高温计。",
+    "hidden_structural_mismatch": "真机 5 项高阶非线性对所有学习模型严格保密。"
+  },
+  "three_targeted_fixes_from_v10_2_audit": [
+    "1. 光学拒答后净收益转正：修复 v10.2 中 TC 标定后在发射率漂移批次上反复重进探针循环（prb=12）的 Bug；TC 标定消除高温计读数偏置后，若校准读数仍偏离 1000°C，直接用 1 参数物理辐射发射率 eps_eff 拟合残余 T^4 热损并合成补偿配方（公平同时装备给 Discrete_Softmax 与 v10.3）。",
+    "2. 阶段 2 经验流常数元学习：将原先手调的 5 个连续流常数 phi=[ema_deadband_mult, stiff_w, slide_alpha, vel_gain, step_thresh_mult] 放到独立开发集（seeds 400..404，25 批）上用低维 Powell/坐标优化自动学习（目标=批均代价 + 25*假提交率），解开“抗噪阻尼 vs 缓漂跟踪速度”的手调权衡；价值与安全常数（2.2x、15°C、1020°C、4.2°C 待机不变量、计费权重）保持人声明不学习。",
+    "3. 去掉稻草人黑盒基线：将原 93.3% 废片的欠调 MLP 升级为真正有竞争力的强黑盒基线 Strong_BlackBox_MIMO_Ridge（基于 24 组标称配方离线学出 6x6 经验雅可比 + 每片在线正则化递推最小二乘微调，零物理方程、零探针、零拒答）。"
+  ],
+  "dataset_split": {
+    "meta_train_dev_seeds": [400, 401, 402, 403, 404],
+    "sealed_test_seeds": [800, 801, 802, 803, 804, 805, 806, 807],
+    "total_sealed_lots": 40,
+    "lots_per_family": 8,
+    "wafers_per_lot": 15,
+    "total_sealed_wafers_per_method": 600,
+    "pred_unsafe_unit": "片（per-wafer，上限 600 片，明确不是帧数）"
+  },
+  "contenders_8_methods": [
+    "1. Fixed_Nominal（不适应基线）",
+    "2. Heuristic_PID（经验 PID）",
+    "3. Strong_BlackBox_MIMO_Ridge（强黑盒数据驱动 MIMO 代理，取代稻草人 MLP）",
+    "4. Discrete_Softmax_Codex（离散法典 + Softmax + 同等探针、t=0 不变量与 TC 后发射率恢复）",
+    "5. Naive_Continuous_EKF（无主干无拒答纯连续滑动消融）",
+    "6. AxiomShift_v10_NoAbstain（连续流关闭光学拒答消融，使用元学习常数）",
+    "7. AxiomShift_v10_2_HandTuned（手写常数对照，带修复后 TC 发射率恢复，严格隔离元学习独立收益）",
+    "8. AxiomShift_v10_3_MetaLearned（完整阶段 2 元学习连续流版）"
+  ],
+  "v10_3_preregistered_falsification_criteria": {
+    "optical_net_value_positive": "在 optical_nonid_drift 上，v10.3_MetaLearned 批均代价必须严格低于 Fixed_Nominal（6.00），证明拒答+TC 净收益为正。",
+    "meta_beats_or_improves_gradual_vs_handtuned": "v10.3_MetaLearned 在封存集总代价与连续灯管缓漂代价上必须优于 v10.2_HandTuned（否则按阶段 2 证伪规则退回手写常数版）。",
+    "beat_discrete_softmax_and_strong_blackbox_and_pid": "v10.3_MetaLearned 封存集总代价与废片率必须优于 Discrete_Softmax_Codex、Strong_BlackBox_MIMO_Ridge、Heuristic_PID、Naive_Continuous_EKF。",
+    "beat_noabstain_on_scrap_and_cost": "v10.3_MetaLearned 总代价与废片率必须优于 AxiomShift_v10_NoAbstain。",
+    "nonid_abstain_ge_85pct_and_false_commit_le_15pct": "不可分拒答 >= 85%（8 批中至少 7/8，汇报 95% 下界）且无漂移假提交 <= 15%。"
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "source_file": "e:\\antigravity\\AxiomShift_GitHub\\v9_real_rtx5070_stream\\axiomshift_v9_state.pt",
+  "format_version": "axiomshift_trace_v1.0",
+  "note": "原样导出自 v9 真机 135s 轨迹，未修改任何物理数据或规律参数；仅用于阶段 0a 评测尺子对齐（n=1，不作统计显著性宣称）。",
+  "constants": {
+    "ctrl_dt": 0.5,
+    "u_min": 0.0,
+    "u_max": 0.68,
+    "t_redline": 67.0,
+    "t_hard_fuse": 77.0
+  },
+  "events": {
+    "total_steps": 270,
+    "s1_start": 0,
+    "s2_start": 90,
+    "s3_start": 200,
+    "teach_step": 145,
+    "stage_true_regime": {
+      "stage1": "normal_cooling",
+      "stage2": "silent_composite_G2a_and_kp_drop",
+      "stage3": "normal_cooling"
+    }
+  },
+  "codex": [
+    {
+      "law_id": 0,
+      "name": "幼年粗糙先验",
+      "C1": 3.0,
+      "C2": 40.0,
+      "G12": 1.8,
+      "G2a": 1.4,
+      "Tamb": 42.0,
+      "P_idle": 14.0,
+      "k_p": 95.0,
+      "born_step": 0,
+      "fit_rmse": 0.0
+    },
+    {
+      "law_id": 1,
+      "name": "正常散热律",
+      "C1": 0.9265709269397453,
+      "C2": 12.009293545816629,
+      "G12": 3.6909244530585057,
+      "G2a": 7.999999977898589,
+      "Tamb": 47.99999999999694,
+      "P_idle": 18.245255152467028,
+      "k_p": 73.9134589763627,
+      "born_step": 23,
+      "fit_rmse": 0.6925064284965864
+    },
+    {
+      "law_id": 2,
+      "name": "退化散热律",
+      "C1": 1.6132930742872889,
+      "C2": 12.00314356403959,
+      "G12": 7.20851549382046,
+      "G2a": 7.999999997235742,
+      "Tamb": 47.6103458722345,
+      "P_idle": 24.323490951695305,
+      "k_p": 30.0,
+      "born_step": 113,
+      "fit_rmse": 1.0246905675016504
+    }
+  ],
+  "mentor_init_law": {
+    "law_id": -1,
+    "name": "教科书正常散热先验",
+    "C1": 1.2,
+    "C2": 65.0,
+    "G12": 2.9,
+    "G2a": 2.7,
+    "Tamb": 41.0,
+    "P_idle": 13.5,
+    "k_p": 85.0,
+    "born_step": 0,
+    "fit_rmse": 0.0
+  },
+  "v9_memories_final": [
+    {
+      "mem_id": 3,
+      "kind": "overheat_alert",
+      "level": 2,
+      "conseq_w": 0.9608000000000004,
+      "strength": 1.1845667200000196,
+      "trigger_u": 0.55,
+      "peak_temp": 69.59,
+      "idle_steps": 62,
+      "hits": 6
+    },
+    {
+      "mem_id": 92,
+      "kind": "routine_slip",
+      "level": 4,
+      "conseq_w": 0.22,
+      "strength": 0.21082500000000004,
+      "trigger_u": 0.28412078767688537,
+      "peak_temp": 61.34,
+      "idle_steps": 3,
+      "hits": 1
+    },
+    {
+      "mem_id": 93,
+      "kind": "routine_slip",
+      "level": 4,
+      "conseq_w": 0.22,
+      "strength": 0.29055000000000003,
+      "trigger_u": 0.33072222677864127,
+      "peak_temp": 62.84,
+      "idle_steps": 2,
+      "hits": 1
+    },
+    {
+      "mem_id": 94,
+      "kind": "routine_slip",
+      "level": 4,
+      "conseq_w": 0.22,
+      "strength": 0.45,
+      "trigger_u": 0.3183370627688193,
+      "peak_temp": 62.12,
+      "idle_steps": 0,
+      "hits": 1
+    }
+  ],
+  "v9_stats": {
+    "l4_created": 93,
+    "l4_pruned": 90,
+    "final_trust": 0.6521089952602342
+  },
+  "scripted_disclosures": [
+    "Stage 1 前 14 步探索占空比为硬编码脉冲序列 [0.05..0.55]",
+    "Stage 2 开局手动设置 brain.trust_logit = 1.15 (trust ≈ 0.76)",
+    "Stage 2 反教导师发生在固定步数 k >= 55（即全局 teach_step）",
+    "Law#1 / Law#2 均在本轨迹内即时拟合生成，离线回放含半样本内性质"
+  ]
+}

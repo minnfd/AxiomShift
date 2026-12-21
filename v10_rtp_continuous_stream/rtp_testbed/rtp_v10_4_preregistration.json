@@ -1,0 +1,36 @@
+{
+  "protocol_version": "rtp_v10_4_final_stage2_prereg_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_V10_4_RUN",
+  "claim_boundary": "台架 2（300mm 多区 RTP 15 片批产仿真机制验证，含 5 项隐藏结构失配）：验证连续可滑动流形、光学不可分拒答+标定恢复、坐标网格优化 4 项有效流常数、以及相对工业级强黑盒 MIMO R2R 的独立优势；绝不宣称产线已验证。",
+  "simulator_freeze": {
+    "file": "rtp_testbed/rtp_chamber_sim.py",
+    "sha256": "082F4FBAEAFA8E4E1EBA3C2E80DDC75BE542D33BD6195F54F2BCC92E655C4E41",
+    "sensors": "3 路单波段光学高温计（lambda=2.7 um，噪声 sigma=1.2°C）；无功率表/氦气流量计/双色高温计。",
+    "hidden_structural_mismatch": "真机 5 项高阶非线性对所有学习模型严格保密。"
+  },
+  "six_audit_fixes_from_v10_3": [
+    "1. 删除闲置常数 stiff_w（固定微小数值阻尼 0.10，不再列入优化维度），扩宽 4 项有效流常数 [ema_deadband_mult, slide_alpha, vel_gain, step_thresh_mult] 搜索网格，准确命名为「开发集坐标网格优化」（非可微元学习）。",
+    "2. 真实消费 TC 标定返回值 opt_prod_tc（作为后续物理辐射发射率 eps_eff 拟合的物理先验初值），并准确披露机制为「拒答 + 付费传感器复校 + 校准后物理发射率恢复」。",
+    "3. 修复强黑盒基线 Strong_BlackBox_MIMO_R2R 的目标向量 Bug（由错误全 1000°C 改为标称健康目标曲线 bb_y0 + 合理正则 + 抗噪死区），彻底消除稻草人黑盒。",
+    "4. 原始 JSON 逐批保存光学真子类型 true_subfamily（emissivity_drift / pyrometer_bias），输出 6 行子类型混淆矩阵；彻底删除 NoAbstain 中按 seed 奇偶硬编码归因。",
+    "5. 改进 pred_safe 预警对齐：引入与偏离主干距离挂钩的外推径向温差安全裕度 dt_margin = 1.8 + 10.0 * ||theta - theta_spine||，让 pred_unsafe 预警真实对准高风险滑移片，进一步降低误报安全废片率。",
+    "6. 全新封存测试集：seeds 900..907（40 批 × 15 片 = 600 片/方法，共 8 组 = 4,800 片），单场景 n=8（8/8 对应 95% 下界约 63%）。"
+  ],
+  "dataset_split": {
+    "dev_seeds": [400, 401, 402, 403, 404],
+    "sealed_test_seeds": [900, 901, 902, 903, 904, 905, 906, 907],
+    "total_sealed_lots": 40,
+    "lots_per_family": 8,
+    "wafers_per_lot": 15,
+    "total_sealed_wafers_per_method": 600,
+    "pred_unsafe_unit": "片（per-wafer，上限 600 片）"
+  },
+  "v10_4_preregistered_falsification_criteria": {
+    "strong_blackbox_is_non_strawman": "Strong_BlackBox_MIMO_R2R 必须显著优于 Fixed_Nominal（且在无漂移对照上代价 < 2.0、零稻草人崩盘），否则黑盒对照无效。",
+    "optical_net_value_positive": "在 optical_nonid_drift 上，v10.4_Opt 批均代价必须严格低于 Fixed_Nominal（6.00）。",
+    "opt_beats_handtuned_overall_and_gradual": "v10.4_Opt 封存集总代价与连续灯管缓漂代价必须优于 v10.2_HandTuned。",
+    "beat_softmax_strongbb_pid_ekf_noabstain": "v10.4_Opt 封存集总代价与废片率必须优于 Discrete_Softmax_Codex、Strong_BlackBox_MIMO_R2R、Heuristic_PID、Naive_Continuous_EKF 及 AxiomShift_v10_NoAbstain。",
+    "nonid_abstain_ge_85pct_and_fc_le_15pct": "不可分拒答 >= 85%（8 批中至少 7/8）且无漂移假提交 <= 15%。"
+  }
+}
