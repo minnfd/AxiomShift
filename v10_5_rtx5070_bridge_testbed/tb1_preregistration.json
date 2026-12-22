@@ -1,0 +1,69 @@
+{
+  "protocol_version": "rtx5070_tb1_prereg_v1.0_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_COLLECTION_AND_RUN",
+  "claim_boundary": "台架 1（RTX 5070 Laptop GPU 真硅片桥接台架）：仅用于验证真实传感器噪声、隐藏风扇滞后与不可逆时间轴下的底层机制（误报安全、多步开环推演、连续滑移与主干秒回、传感器故障拒答、假提交率）。绝不宣称等价于晶圆厂产线，不包装成笔记本控温游戏。",
+  "hardware_and_safety": {
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "sample_dt_s": 0.50,
+    "micro_pwm_hz": 125,
+    "t_redline_c": 66.0,
+    "t_hard_fuse_c": 76.0,
+    "fan_sensor": "fan.speed = [N/A]（真实隐藏变量，构成真机结构失配）",
+    "power_sensor_note": "所有轨迹记录真实功耗 P(t) 与真实指令 u(t)，物理归因严格依据真实可观测物理量，绝不伪造物理标签。"
+  },
+  "automated_trajectory_families_12_traces": {
+    "no_change_control": {
+      "count": 3,
+      "split": {"dev": 1, "sealed_test": 2},
+      "duration_s": 40.0,
+      "description": "100% 真实硬件：重负载 GEMM 下安全变占空比序列 u(t)，无算力/工况切换，专测真实风扇滞后与噪声下的假提交率。"
+    },
+    "workload_kp_step": {
+      "count": 3,
+      "split": {"dev": 1, "sealed_test": 2},
+      "duration_s": 45.0,
+      "description": "100% 真实硬件：中段将算子由 Heavy(1024x1024 FP16 GEMM) 阶跃切至 Light(256x256 FP32 sin)，真实功耗斜率 k_p 显著下降。"
+    },
+    "gradual_workload_drift": {
+      "count": 2,
+      "split": {"dev": 1, "sealed_test": 1},
+      "duration_s": 45.0,
+      "description": "100% 真实硬件：每步按线性概率/混合比例由 Heavy 连续渐变至 Light，模拟真实机台功率/增益连续缓漂。"
+    },
+    "workload_drop_then_snap_back": {
+      "count": 2,
+      "split": {"dev": 1, "sealed_test": 1},
+      "duration_s": 50.0,
+      "description": "100% 真实硬件：Heavy -> Light -> Heavy 阶跃恢复，专门检验高惯性物理主干秒回机制。"
+    },
+    "sensor_bias_nonid_injected": {
+      "count": 2,
+      "split": {"dev": 1, "sealed_test": 1},
+      "duration_s": 40.0,
+      "description": "真实硬件温度/功耗底流 + 明确披露的软件注入测温偏置（+4.5°C 阶跃或 ±3.5°C 尖刺毛刺），模拟高温计窗口污染/读数异常；功耗 P 保持真实未改，物理模型不得将传感器偏置错归因成硬件故障，应主动拒答 Abstain。"
+    }
+  },
+  "manual_cooling_protocol_optional": "预留 collect_tb1_manual.py 接口，供用户有空时手动配合采集真实风道遮挡（G2a↓）与静音模式（G2a↓ + k_p↓ 复合）轨迹。",
+  "primary_metrics": [
+    "1. 误报安全率（False-Safe Rate，分母=真实 T > 66.0°C 危险帧；零事件报 3/n 95% 上界）",
+    "2. 2s (4步) 与 5s (10步) 纯开环滚动预测 MAE + 危险低估均值 / P99",
+    "3. 归因混淆矩阵（含 nominal / power_slope_drop / Abstain）+ 覆盖率与条件准确率成对汇报",
+    "4. 无突变对照假提交率（False-Commit Rate，分母=sealed no_change_control 轨迹）",
+    "5. 过保守误警率（安全区 T <= 63°C 下 T_pred+margin > 66°C 的比例）"
+  ],
+  "contenders_6_methods": [
+    "1. Persistence（平凡基线 T(t+k)=T(t)）",
+    "2. Fixed_Nominal_GreyBox（不适应标称 2-Node 物理灰箱）",
+    "3. Naive_Continuous_EKF（无主干、无 OOD 锁流的纯连续滑移消融）",
+    "4. Discrete_Softmax_Codex（离散法典 + 4 步 Softmax + 同等 OOD 惊奇拒答门控）",
+    "5. AxiomShift_v10_4_CoordOpt（连续可滑动物理流形 + 主干秒回 + 2.2x 危险非对称 + 坐标网格优化）",
+    "6. AxiomShift_v10_5_DiffMeta（PyTorch 连续可微软门控经验流，在 dev 轨迹上端到端反向传播学出流动参数）"
+  ],
+  "falsification_criteria": [
+    "若 v10_4/v10_5 在封存真机测试集上的 5s 纯开环 MAE 不优于 Persistence 与 Fixed_Nominal_GreyBox -> 物理多步推演优势未成立。",
+    "若 v10_5_DiffMeta 在封存真机上不敌 v10_4_CoordOpt -> 如实披露可微元学习在当前参数规模下无额外收益。",
+    "若连续流在 gradual_workload_drift 与 snap_back 上不敌 Discrete_Softmax_Codex -> 如实收敛连续流相对离散法典的宣称。",
+    "若 no_change_control 假提交率 > 25% 或 sensor_bias 拒答率 < 70% -> 门控不合格。"
+  ]
+}

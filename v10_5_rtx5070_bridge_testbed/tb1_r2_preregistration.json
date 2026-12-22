@@ -1,0 +1,48 @@
+{
+  "protocol_version": "rtx5070_tb1_round2_prereg_v2.0_FROZEN",
+  "created_date": "2026-12-21",
+  "status": "FROZEN_BEFORE_R2_COLLECTION",
+  "round1_archive_preserved": "rtx5070_bridge_testbed/results/tb1_v10_5_sealed_test_raw.json（Round 1 全部结果含 50% 假提交与 v10.5 证伪原样留档，绝不事后重算）",
+  "claim_boundary": "台架 1 Round 2（RTX 5070 Laptop GPU 21+ 条封存多轨迹真硅片桥接台架）：用于在大样本真实传感器噪声、隐藏风扇滞后、真实物理散热退化与不可逆时间轴下验证底层机制；绝不宣称等价于晶圆厂实际产线。",
+  "hardware_and_safety": {
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "sample_dt_s": 0.50,
+    "micro_pwm_hz": 125,
+    "t_redline_c": 66.0,
+    "t_hard_fuse_c": 76.0,
+    "data_dir": "rtx5070_bridge_testbed/data_r2/"
+  },
+  "expanded_dataset_plan_29_traces": {
+    "calib": {"count": 1, "description": "全新标称校准轨迹（50s 阶跃激励）"},
+    "automated_families_5_x_1dev_3test": {
+      "no_change_control": {"dev": 1, "sealed_test": 3, "true_label": "nominal", "hardware_ground_truth": "100% 真实硬件，无工况变化"},
+      "workload_kp_step": {"dev": 1, "sealed_test": 3, "true_label": "power_slope_drop", "hardware_ground_truth": "100% 真实硬件，Heavy GEMM -> Light sin 功耗斜率阶跃"},
+      "gradual_workload_drift": {"dev": 1, "sealed_test": 3, "true_label": "gradual_kp_drift", "hardware_ground_truth": "100% 真实硬件，Heavy ~> Light 连续线性缓漂"},
+      "workload_drop_then_snap_back": {"dev": 1, "sealed_test": 3, "true_label": "snap_back", "hardware_ground_truth": "100% 真实硬件，Heavy -> Light -> Heavy 突跳恢复"},
+      "sensor_bias_nonid_injected": {"dev": 1, "sealed_test": 3, "true_label": "Abstain", "hardware_ground_truth": "真实硬件底流 + 明确披露的软件注入 ±4.5°C 单步测温偏置（真实功耗不变）"}
+    },
+    "manual_physical_cooling_families_2_x_1dev_3test": {
+      "airflow_blocked_G2a": {"dev": 1, "sealed_test": 3, "true_label": "cooling_G2a_drop", "hardware_ground_truth": "100% 真实物理散热退化：人工部分遮挡笔记本外部出风口（仅降对流散热 G2a↓，功率斜率 k_p 不变；严禁伪标为内部硅脂 G12）"},
+      "silent_mode_composite": {"dev": 1, "sealed_test": 3, "true_label": "composite_G2a_kp_drop", "hardware_ground_truth": "100% 真实物理复合突变：人工切换笔记本静音模式（同时改变散热 G2a↓ 与 EC 功耗斜率 k_p↓）"}
+    },
+    "total_dev_traces": 7,
+    "total_sealed_test_traces": 21,
+    "sealed_test_rule": "7 个家族每家族至少 3 条全新独立封存轨迹（seeds 6000+，与 Round 1 完全不重叠）；若用户暂未采完手动 2 家族，可先在 5 自动化家族（15 条封存轨迹）上出中期报告，补齐手动后出完整 21 条终版。"
+  },
+  "protocol_upgrades_from_r1_audit": [
+    "1. 统计单位严格改为「轨迹」：所有指标（5s 开环 MAE、误报安全率、低估 P99、过保守误警）按封存轨迹逐条计算并汇报 mean ± std 与中位数/P90，不再把同轨迹高度相关的帧当作独立样本。",
+    "2. 假提交持续判据（仅适用于 Round 2）：在 no_change_control 上，须连续 >= 4 步（2.0s）偏离主干（|kp-kp_nom|/kp_nom > 0.15 或 |G2a-G2a_nom|/G2a_nom > 0.25）才计为假提交，避免瞬时噪声碰线秒回被误判。",
+    "3. 物理连续性不变量区分「真实散热退化 G2a↓」与「传感器阶跃偏置」：硅片具有有限热容 C1>0，真实遮风道只会导致温度平滑渐升（无 0.5s 内无功耗突跳的 >3°C 瞬时跳变），而传感器故障会在功耗不变时产生瞬时跳变 -> 仅后者触发锁流 Abstain，前者允许连续滑移追踪 G2a。",
+    "4. 放宽可微元学习边界：margin_surp_mult 下界由 0.5 放宽至 0.05，避免梯度顶死下界。",
+    "5. 补齐公平消融对照：v10_4_CoordOpt 扩展至全部 6 参数搜索，并新增 AxiomShift_v10_4_MatchedMargin（将 v10.4 底座裕量对齐至 v10.5 学出值），严格剥离可微元学习 6 参数协同增益 vs 单纯抬高底座裕量的贡献。"
+  ],
+  "contenders_7_methods": [
+    "1. Persistence",
+    "2. Fixed_Nominal_GreyBox",
+    "3. Naive_Continuous_EKF",
+    "4. Discrete_Softmax_Codex",
+    "5. AxiomShift_v10_4_CoordOpt（全 6 参数开发集坐标搜索）",
+    "6. AxiomShift_v10_4_MatchedMargin（固定对齐 v10.5 底座裕量消融组）",
+    "7. AxiomShift_v10_5_DiffMeta（放宽下界的真·PyTorch 端到端可微元学习）"
+  ]
+}
