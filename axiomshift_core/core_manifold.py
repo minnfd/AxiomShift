@@ -233,10 +233,19 @@ class NonIdentifiableAbstainFSM:
         self.state = self.NORMAL
         self.pre_jump_anchor: Optional[float] = None
         self.pre_jump_u: Optional[float] = None
+        self.anchor_t1: Optional[float] = None
+        self.anchor_t2: Optional[float] = None
         self.jump_sign: int = 0
         self.lock_reason: str = ""
         self.n_locks: int = 0
         self.n_recalibrations: int = 0
+
+    def _clear_anchors(self) -> None:
+        self.pre_jump_anchor = None
+        self.pre_jump_u = None
+        self.anchor_t1 = None
+        self.anchor_t2 = None
+        self.jump_sign = 0
 
     @property
     def is_locked(self) -> bool:
@@ -280,14 +289,10 @@ class NonIdentifiableAbstainFSM:
                 self.lock_reason = (f"2帧稳态跳变锚点确认（|dT|>{jt}°C, "
                                     f"(T[k+1]-anchor)*sign>{ct}°C, 稳态u/P, power_normal）")
                 self.n_locks += 1
-                self.pre_jump_anchor = None
-                self.pre_jump_u = None
-                self.jump_sign = 0
+                self._clear_anchors()
             else:
                 self.state = self.NORMAL
-                self.pre_jump_anchor = None
-                self.pre_jump_u = None
-                self.jump_sign = 0
+                self._clear_anchors()
             return self.state
 
         # NORMAL 或 RECALIBRATED：允许重新进入 2 帧确认流程
@@ -302,15 +307,58 @@ class NonIdentifiableAbstainFSM:
             self.jump_sign = 1 if float(T_meas) > float(T_meas_prev) else -1
         return self.state
 
+    def observe_physics_frame(self, step_fn: Callable[[float, float, float], Tuple[float, float]],
+                              step_idx: int,
+                              u_k: float, u_prev: float, u_prev2: float,
+                              P_real: float, P_prev: float, p_res: float,
+                              T_meas: float, T_meas_prev: float,
+                              t1_phys_next: float, t2_phys_next: float,
+                              sensor_jump_thresh: float, sensor_confirm_thresh: float,
+                              steady_p_raw_tol: float, p_db: float,
+                              steady_u_tol: float = 0.15,
+                              min_step_idx: int = 3,
+                              p_resid_mult: float = 1.35) -> str:
+        """
+        R4 合并核心：能量守恒物理推演 2 帧永久拒答 FSM（TB1 专用，零 p_spn_res 旁路）。
+
+        step_fn(t1, t2, P) -> (t1_next, t2_next) 为 2-Node 能量守恒半隐式积分。
+        LOCKED_ABSTAIN 永不按残差自动解锁；唯一出口是显式离线重标定确认。
+        """
+        if self.state == self.LOCKED_ABSTAIN:
+            return self.state
+
+        if self.state == self.SUSPECT_1FRAME:
+            anchor_t1_next, _ = step_fn(self.anchor_t1, self.anchor_t2, P_real)
+            no_power_surge = (P_real - P_prev) * self.jump_sign < steady_p_raw_tol
+            persisted = (T_meas - anchor_t1_next) * self.jump_sign > sensor_confirm_thresh
+            self.state = self.LOCKED_ABSTAIN if (no_power_surge and persisted) else self.NORMAL
+            if self.state == self.LOCKED_ABSTAIN:
+                self.lock_reason = "R4 物理锚点外推 2 帧确认（稳态 u/P + 无同向功率浪涌 + 物理修正偏置持续）"
+                self.n_locks += 1
+            self._clear_anchors()
+            return self.state
+
+        dP = P_real - P_prev
+        dT = T_meas - T_meas_prev
+        if (step_idx >= min_step_idx
+                and abs(u_k - u_prev) < steady_u_tol
+                and abs(u_prev - u_prev2) < steady_u_tol
+                and dP * (1 if dT > 0 else -1) < steady_p_raw_tol
+                and abs(p_res) < p_resid_mult * p_db
+                and abs(dT) > sensor_jump_thresh
+                and abs(T_meas - t1_phys_next) > sensor_confirm_thresh):
+            self.state = self.SUSPECT_1FRAME
+            self.anchor_t1, self.anchor_t2 = t1_phys_next, t2_phys_next
+            self.jump_sign = 1 if dT > 0 else -1
+        return self.state
+
     def lock_optical_abstain(self, reason: str = "Wien 2.7um 单波段 eps_ratio*tau_win 原理不可分") -> str:
         """RTP 维恩光学锁：直接锁死连续流进入永久拒答（不做任何归因猜测）。"""
         if self.state != self.LOCKED_ABSTAIN:
             self.state = self.LOCKED_ABSTAIN
             self.lock_reason = reason
             self.n_locks += 1
-            self.pre_jump_anchor = None
-            self.pre_jump_u = None
-            self.jump_sign = 0
+            self._clear_anchors()
         return self.state
 
     def acknowledge_offline_recalibration(self) -> str:
@@ -318,21 +366,39 @@ class NonIdentifiableAbstainFSM:
         if self.state == self.LOCKED_ABSTAIN:
             self.state = self.RECALIBRATED
             self.n_recalibrations += 1
-            self.pre_jump_anchor = None
-            self.pre_jump_u = None
-            self.jump_sign = 0
+            self._clear_anchors()
         return self.state
 
     def audit_strict_rule(self) -> Dict[str, Any]:
-        """自检：残差/跳变不能自动解锁；只有显式 TC 确认能解锁。"""
-        fsm = NonIdentifiableAbstainFSM()
-        fsm.lock_optical_abstain("audit")
+        """自检：光学锁与 R4 物理帧锁都不能按残差自动解锁；只有显式 TC 确认能解锁。"""
+        step_fn = lambda t1, t2, P: (t1, t2)
+        optical = NonIdentifiableAbstainFSM()
+        optical.lock_optical_abstain("audit")
+        physical = NonIdentifiableAbstainFSM()
+        phys_args = dict(step_fn=step_fn, u_k=0.30, u_prev=0.30, u_prev2=0.30,
+                         P_real=60.0, P_prev=60.0, p_res=0.0, t1_phys_next=100.0,
+                         t2_phys_next=48.0, sensor_jump_thresh=2.0,
+                         sensor_confirm_thresh=1.5, steady_p_raw_tol=6.5, p_db=6.0)
+        physical.observe_physics_frame(step_idx=3, T_meas=106.0, T_meas_prev=100.0, **phys_args)
+        physical.observe_physics_frame(step_idx=4, T_meas=107.0, T_meas_prev=106.0, **phys_args)
+        if physical.state != physical.LOCKED_ABSTAIN:
+            return {"residual_cannot_unlock": False, "optical_lock_holds": False,
+                    "physics_frame_lock_holds": False, "only_explicit_tc_ack_unlocks": False}
         for residual in (0.0, 0.5, 5.0, 100.0):
-            fsm.observe_frame(100.0 + residual, 100.0, power_normal=True)
-            if fsm.state != fsm.LOCKED_ABSTAIN:
-                return {"residual_cannot_unlock": False}
-        unlocked = fsm.acknowledge_offline_recalibration() == fsm.RECALIBRATED
-        return {"residual_cannot_unlock": unlocked, "only_explicit_tc_ack_unlocks": unlocked}
+            optical.observe_frame(100.0 + residual, 100.0, power_normal=True)
+            physical.observe_physics_frame(step_idx=5, T_meas=100.0 + residual,
+                                           T_meas_prev=100.0, **phys_args)
+            if optical.state != optical.LOCKED_ABSTAIN or physical.state != physical.LOCKED_ABSTAIN:
+                return {"residual_cannot_unlock": False, "optical_lock_holds": False,
+                        "physics_frame_lock_holds": False, "only_explicit_tc_ack_unlocks": False}
+        unlocked = (optical.acknowledge_offline_recalibration() == optical.RECALIBRATED
+                    and physical.acknowledge_offline_recalibration() == physical.RECALIBRATED)
+        return {
+            "residual_cannot_unlock": unlocked,
+            "optical_lock_holds": True,
+            "physics_frame_lock_holds": True,
+            "only_explicit_tc_ack_unlocks": unlocked,
+        }
 
 
 # ==============================================================================
@@ -345,11 +411,13 @@ ARCHITECTURE_MANIFEST: Dict[str, Any] = {
         "ContinuousManifoldState（机制 A 主干秒回 / 机制 B 高惯性有符号噪声死区 / 机制 C 危险侧非对称加速连续流形）",
         "DualLayerSafetyShield（margin = margin_base + min(margin_cap, margin_surp_mult * max(0, surprise_ema - deadzone))）",
         "fuse_dual_layer_margins（保留梯度学出 margin_base，保护 margin_surp_mult = max(diff, coord)）",
-        "NonIdentifiableAbstainFSM（NORMAL/SUSPECT_1FRAME/LOCKED_ABSTAIN/RECALIBRATED，永久拒答铁律）",
+        "NonIdentifiableAbstainFSM（NORMAL/SUSPECT_1FRAME/LOCKED_ABSTAIN/RECALIBRATED；TB1 已合并 R4 能量守恒物理推演 2 帧永久拒答 observe_physics_frame，绝不自动解锁）",
+        "解耦高频稳态噪声尺度 t_hf_scale / p_hf_scale（模型拟合残差 ≠ 高频测温噪声；仅从标称标定稳态窗口提取）",
+        "97 摊平常数 A/B/C/D 全量审计（23 A / 36 B / 29 C / 9 D -> 4 个 MAP 稀疏学习旋钮）",
         "ARCHITECTURE_MANIFEST + HUMAN_DECLARED_CONSTANTS（显式披露，不宣称零硬编码常数）",
     ],
     "active_adapters": {
-        "TB1": "RTX 5070 2-Node 灰箱 + 零标签混合自标定（6 参数 CoordOpt + PyTorch 可微 AxiomShift）+ CEM-MPC 安全占空比规划 + 永久拒答 FSM",
+        "TB1": "RTX 5070 2-Node 灰箱 + R4 解耦高频噪声尺度 + 零标签 4 旋钮 MAP 稀疏元学习 + 能量守恒物理推演 2 帧永久拒答 FSM + CEM-MPC 安全占空比规划（已合并 R4 统一核心，20 条 seeds 9000+ 封存轨迹 6/6 PASS）",
         "TB2": "300mm 三区 RTP 标称锚定差分物理 + 连续可滑动灯管/腔室/发射率流形 + Wien 2.7um 光学锁 + 计费低温探针/离线 TC 决策引擎 + 三区配方优化器",
     },
     "intentionally_retired_modules": {
@@ -359,7 +427,26 @@ ARCHITECTURE_MANIFEST: Dict[str, Any] = {
     },
     "verification_boundary": {
         "TB2_RTP": "预注册 v10.4（冻结仿真器 SHA-256 + 开发集 seeds 400..404 坐标优化 + 全新封存集 seeds 900..907）。",
-        "TB1_RTX5070": "后 R2 探索性修补（零标签双层融合 + 2 帧永久拒答 + CEM-MPC），validation_status=EXPLORATORY_POST_R2_REQUIRES_UNSEEN_SET，需真正未见集验证。",
+        "TB1_RTX5070": (
+            "已合并 R4 统一核心：R4 预注册 v4.0 在 20 条全新未见真硅片轨迹（seeds 9000+）上 6/6 PASS，"
+            "SparseDiffMeta 5s MAE=1.820±0.602°C、P99=2.938±1.496°C、Over-Cons=5.28%、FS=14/517 (2.71%)、"
+            "FalseCmt=0.0%、SensAbst=75.0% [3/4]、NonSensLock=6.25% [1/16]。"
+            "诚实保留：综合代价 J=5.027 (Discrete_Softmax_Codex) < 5.433 (SparseDiffMeta)，"
+            "误报安全 7/517 (1.35%) < 14/517 (2.71%)，尚未证明连续经验流全面胜过 Softmax；"
+            "R4_Default 的 5s MAE=1.777°C 与误报安全 9/517 更优；"
+            "SensAbst 3/4 与 NonSensLock 1/16 均为小样本压线过；"
+            "airflow_blocked_G2a 与 silent_mode_composite 两个手动散热退化家族仍待外部时间戳预注册后采集。"
+            "本统一核心只验证真实传感器噪声/隐藏风扇滞后/散热退化机制，不等价于晶圆厂产线。"
+        ),
+    },
+    "constants_audit_R4": {
+        "flattened_total": 97,
+        "A_Safety_Business": 23,
+        "B_Physical_Calib_Bounds": 36,
+        "C_Relative_Or_Mergeable": 29,
+        "D_Algorithmic_Knobs": 9,
+        "learned_sparse_knobs": 4,
+        "source": "v10_5_rtx5070_bridge_testbed/r3_constants_audit.py + results/r3_constants_classification.json",
     },
     "HUMAN_DECLARED_CONSTANTS": {
         "core_fsm": {

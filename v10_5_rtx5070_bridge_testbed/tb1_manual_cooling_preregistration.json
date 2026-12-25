@@ -1,0 +1,161 @@
+{
+  "protocol_version": "rtx5070_tb1_manual_cooling_prereg_v4.1_FROZEN",
+  "created_date": "2026-12-25",
+  "status": "FROZEN_BEFORE_MANUAL_COLLECTION",
+  "external_timestamp_protocol": "Committed & pushed to GitHub main BEFORE collecting data_manual_cooling/ so external reviewers can verify pre-registration via git commit timestamp + SHA-256.",
+  "claim_boundary": "台架 1 v4.1 手动散热退化验证（RTX 5070 Laptop GPU）：只检验合并 R4 统一核心在真实物理散热退化下是否 (a) 不把平滑 G2a/k_p 退化误锁为传感器阶跃故障，(b) 实际激活连续 G2a↓ 追踪，而非靠锁流或放宽红线取分；不等价于晶圆厂实际产线。8 条密封测试轨迹全部为 100% 真实物理散热退化，无软件注入传感器偏置；唯一标称标定轨迹 calib_manual_nominal 全自动采集，仅用于拟合 GPUGreyBoxLawR4（含 t_hf_scale/p_hf_scale）。冻结参数来自 results/tb1_r4_frozen_params.json，绝不重训或调参。",
+  "sha256": {
+    "axiomshift_core/core_manifold.py": "E32866D0AAE5B12101470FCBE0EF9FDF1E5E9E2D84DAEFD8F5FC45386DA47179",
+    "axiomshift_core/adapter_gpu_rtx5070.py": "00A1EDD69E8C8E00A8875258298FCB8D1F539EC242C50440738857C03583C7A6",
+    "v10_5_rtx5070_bridge_testbed/tb1_r4_engine.py": "54DAB6AC85FA56EACB39E76FDE88C71D3C304EB594875BF118AC51187EF3322D",
+    "v10_5_rtx5070_bridge_testbed/results/tb1_r4_frozen_params.json": "7627DE205EEFF4EB1A6712E3C39D08A52750273CCFEAE7B3BAF38705A8CDF73B",
+    "v10_5_rtx5070_bridge_testbed/collect_tb1_manual_cooling.py": "7F6A7EBCAAB2123E97395990C7C5A26C3A79EB161FF4288FF69FFDC16CA8D5E9",
+    "v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_benchmark.py": "385524D5917FEC59A35062C3588E53887D06215AE5C7BE4F7DF9036EE7C3C486"
+  },
+  "hardware_and_safety": {
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "sample_dt_s": 0.5,
+    "micro_pwm_hz": 125,
+    "t_redline_c": 66.0,
+    "t_hard_fuse_c": 76.0,
+    "cooldown_target_c": 49.0,
+    "cooldown_max_wait_s": 15.0,
+    "data_dir": "data_manual_cooling/",
+    "collector": "collect_tb1_manual_cooling.py",
+    "manifest": "data_manual_cooling/tb1_manual_cooling_manifest.json",
+    "resumable": true,
+    "abort_key": "q (quit safely anytime; finished traces are saved immediately)"
+  },
+  "fresh_dataset_plan_9_traces": {
+    "seeds": "9600+（与 R1 1000+/R2 6000+/R3 8000+/R4 9000+ 完全隔离）",
+    "total_traces": 9,
+    "calib_traces": 1,
+    "sealed_test_traces": 8,
+    "estimated_duration_min": "7-8",
+    "calib_manual_nominal": {
+      "id": "calib_manual_nominal",
+      "family": "calib_nominal",
+      "split": "calib",
+      "source": "auto",
+      "steps": 90,
+      "seed": 9600,
+      "u_profile": "全自动黄金阶跃 [0.05]*10+[0.30]*14+[0.55]*18+[0.10]*16+[0.45]*16+[0.05]*16，正常散热",
+      "usage": "唯一用于拟合 GPUGreyBoxLawR4（含 t_hf_scale/p_hf_scale）的标称校准轨迹"
+    },
+    "families_2_x_4_sealed_test": {
+      "airflow_blocked_G2a": {
+        "ids": [
+          "air_m_test_01",
+          "air_m_test_02",
+          "air_m_test_03",
+          "air_m_test_04"
+        ],
+        "seeds": [
+          9611,
+          9612,
+          9613,
+          9614
+        ],
+        "chg": [
+          28,
+          32,
+          34,
+          30
+        ],
+        "physical_protocol": "前段正常散热，屏幕响铃提示后用书本/纸板轻轻遮住约一半出风口并保持到本条结束；u[chg:] 限幅 [0.25, 0.50]；物理真值 G2a↓"
+      },
+      "silent_mode_composite": {
+        "ids": [
+          "sil_m_test_01",
+          "sil_m_test_02",
+          "sil_m_test_03",
+          "sil_m_test_04"
+        ],
+        "seeds": [
+          9711,
+          9712,
+          9713,
+          9714
+        ],
+        "chg": [
+          30,
+          26,
+          32,
+          28
+        ],
+        "physical_protocol": "前段正常模式，屏幕响铃提示后切换笔记本静音模式并保持到本条结束；u[chg:] 限幅 [0.25, 0.50]；物理真值 G2a↓ + k_p↓ 复合退化"
+      }
+    },
+    "alternating_order": [
+      "air_m_test_01",
+      "sil_m_test_01",
+      "air_m_test_02",
+      "sil_m_test_02",
+      "air_m_test_03",
+      "sil_m_test_03",
+      "air_m_test_04",
+      "sil_m_test_04"
+    ],
+    "sealing_rule": "本预注册连同 6 个冻结文件 SHA-256 在采集 data_manual_cooling/ 之前推送 GitHub main；采集完成后 tb1_manual_cooling_benchmark.py 一次性评测，绝不重训或调参。"
+  },
+  "frozen_r4_knobs_source": {
+    "file": "results/tb1_r4_frozen_params.json",
+    "status": "FROZEN_BEFORE_R4_COLLECTION",
+    "selected_4_knobs": [
+      "p_deadband_mult",
+      "snap_thresh_mult",
+      "ema_mix",
+      "slide_alpha"
+    ],
+    "fixed_6_knobs": {
+      "vel_gain": 0.3,
+      "margin_base_c": 1.2,
+      "margin_surp_mult": 1.1,
+      "danger_boost": 1.45,
+      "surprise_deadzone_mult": 0.8,
+      "sensor_jump_mult": 3.6
+    }
+  },
+  "contenders_7_methods": [
+    "Persistence",
+    "Fixed_Nominal_GreyBox",
+    "Naive_Continuous_EKF",
+    "Discrete_Softmax_Codex",
+    "AxiomShift_R4_Default",
+    "AxiomShift_R4_SparseCoordOpt",
+    "AxiomShift_R4_SparseDiffMeta"
+  ],
+  "metric_definitions": {
+    "false_lock_rate": "8 条手动散热退化轨迹中 sensor_locked=True 的比例（全部为非传感器真机退化，故任何 sensor_locked 均为误锁）",
+    "g2a_drop_detected_rate": "8 条轨迹中 pred_attr 含 'G2a_drop' 的比例，用于核验连续 G2a↓ 追踪实际控制权未退化为 Abstain",
+    "mae_5s": "轨迹级 5s (10 步) 纯开环 MAE 的 mean±std，真值始终为真实硅片 T_true",
+    "under_p99": "轨迹级危险低估 P99 的 mean±std",
+    "pooled_fs_rate": "全部超红线危险帧中 (T_pred + margin) <= 66.0°C 的误报安全命中比例"
+  },
+  "falsification_checks": {
+    "evaluation_unit": "8 条未见手动散热退化 sealed test 轨迹，轨迹级统计，一次性裁决",
+    "checks": {
+      "manual_no_false_sensor_lock": {
+        "rule": "SparseDiffMeta false_lock_rate <= 0.125（<= 1/8 轨迹；真实平滑散热退化不得被误锁为传感器阶跃故障）",
+        "threshold": 0.125
+      },
+      "manual_g2a_degradation_detected": {
+        "rule": "SparseDiffMeta g2a_drop_detected_rate >= 0.50（>= 4/8 轨迹；核验连续 G2a↓ 追踪实际激活）",
+        "threshold": 0.5
+      },
+      "manual_beats_fixed_greybox_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean < Fixed_Nominal_GreyBox mae_5s.mean",
+        "metric": "mae_5s.mean"
+      },
+      "manual_beats_or_ties_softmax_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean <= Discrete_Softmax_Codex mae_5s.mean + 0.05",
+        "metric": "mae_5s.mean",
+        "tolerance": 0.05
+      }
+    }
+  },
+  "frozen_artifacts": {
+    "sealed_results": "results/tb1_manual_cooling_sealed_raw.json",
+    "summary_figure": "results/tb1_manual_cooling_summary.png"
+  }
+}

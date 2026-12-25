@@ -1,39 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-台架 1 适配器：RTX 5070 Laptop GPU 2-Node 灰箱 + 零标签混合自标定 + CEM-MPC 安全占空比规划。
+台架 1 适配器：RTX 5070 2-Node 灰箱 + R4 合并统一核心 + CEM-MPC 安全占空比规划。
 
-严格审计：
-  - Stage 1 全 6 参数 CoordOpt 与 Stage 2 PyTorch DifferentiableAxiomShift 均只接收纯物理观测行
-    （u / P_real / T_meas / T_true），绝不传入任何 family / is_sensor / is_ctrl 标签；
-  - DiffMeta 内部仅通过因果观测量 dT_meas 跳变 + 2 帧锚点确认处理传感器异常；
-  - 主干正则为统一小惩罚，不使用 is_ctrl；
-  - 双层裕量经 core_manifold.fuse_dual_layer_margins 融合，标记为后 R2 探索性修补；
-  - 永久拒答 FSM：2 帧确认后 LOCKED_ABSTAIN，绝不按残差自动解锁。
+合并自 Round 4 预注册协议 rtx5070_tb1_round4_prereg_v4.0_FROZEN：
+  - GPUGreyBoxLawR4 仅在 data_r4/calib_r4_nominal.csv 上拟合，含解耦高频噪声尺度
+    t_hf_scale / p_hf_scale（模型拟合残差 ≠ 高频稳态测温噪声）；
+  - TB1R4Knobs 的 10 个旋钮直接读自 results/tb1_r4_frozen_params.json，并做运行时 SHA-256 校验；
+  - OnlineAxiomShiftGPUAgent 复用 core_manifold 的 ContinuousManifoldState、
+    DualLayerSafetyShield 与 NonIdentifiableAbstainFSM.observe_physics_frame(...)，
+    在 data_r4/ 20 条全新未见轨迹上逐数值复现 R4 封存评测。
 """
 
 import csv
+import hashlib
 import json
-import math
 import os
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
-import torch
-import torch.nn as nn
 from scipy.optimize import least_squares
 
 from core_manifold import (
     ContinuousManifoldState,
     DualLayerSafetyShield,
-    EXPLORATORY_STATUS,
-    FSM_CONFIRM_THRESH_C,
-    FSM_JUMP_THRESH_C,
-    FSM_MIN_STEP_IDX,
-    FSM_STEADY_P_TOL_W,
-    FSM_STEADY_U_TOL,
     NonIdentifiableAbstainFSM,
-    fuse_dual_layer_margins,
 )
 
 DIR = os.path.dirname(os.path.abspath(__file__))
@@ -41,15 +32,33 @@ _TB1_CANDIDATES = (
     os.path.normpath(os.path.join(DIR, "..", "rtx5070_bridge_testbed")),
     os.path.normpath(os.path.join(DIR, "..", "v10_5_rtx5070_bridge_testbed")),
 )
-TB1_DIR = next(
-    (d for d in _TB1_CANDIDATES
-     if os.path.isfile(os.path.join(d, "data_r2", "calib_r2_nominal.csv"))
-     and os.path.isfile(os.path.join(d, "data_r2", "tb1_r2_manifest.json"))),
-    _TB1_CANDIDATES[0],
-)
-DATA_R2_DIR = os.path.join(TB1_DIR, "data_r2")
-CALIB_CSV = os.path.join(DATA_R2_DIR, "calib_r2_nominal.csv")
-MANIFEST_JSON = os.path.join(DATA_R2_DIR, "tb1_r2_manifest.json")
+
+
+def _detect_tb1_dir() -> str:
+    """双目录布局自动探测：本地 rtx5070_bridge_testbed 或 GitHub v10_5_rtx5070_bridge_testbed。"""
+    required = (
+        ("data_r4", "calib_r4_nominal.csv"),
+        ("data_r4", "tb1_r4_manifest.json"),
+        ("results", "tb1_r4_frozen_params.json"),
+        ("results", "tb1_r4_sealed_test_raw.json"),
+    )
+    for d in _TB1_CANDIDATES:
+        if all(os.path.isfile(os.path.join(d, *parts)) for parts in required):
+            return d
+    return _TB1_CANDIDATES[0]
+
+
+TB1_DIR = _detect_tb1_dir()
+DATA_R4_DIR = os.path.join(TB1_DIR, "data_r4")
+RESULTS_DIR = os.path.join(TB1_DIR, "results")
+CALIB_CSV = os.path.join(DATA_R4_DIR, "calib_r4_nominal.csv")
+MANIFEST_JSON = os.path.join(DATA_R4_DIR, "tb1_r4_manifest.json")
+FROZEN_PARAMS_JSON = os.path.join(RESULTS_DIR, "tb1_r4_frozen_params.json")
+SEALED_RAW_JSON = os.path.join(RESULTS_DIR, "tb1_r4_sealed_test_raw.json")
+
+# 冻结 4 旋钮 JSON 的 SHA-256（先冻后采，运行时 fail-closed 校验）
+FROZEN_R4_PARAMS_SHA256 = "7627DE205EEFF4EB1A6712E3C39D08A52750273CCFEAE7B3BAF38705A8CDF73B"
+R4_VALIDATION_STATUS = "R4_UNIFIED_CORE_SEALED_6_OF_6_PASS"
 
 # 人声明常数（与 core_manifold.ARCHITECTURE_MANIFEST["HUMAN_DECLARED_CONSTANTS"]["TB1_GPU"] 一致）
 DT = 0.50
@@ -59,17 +68,23 @@ OPEN_HORIZONS = (4, 10)
 FALSE_COMMIT_STEPS = 4
 DEV_KP_REL = 0.15
 DEV_G2A_REL = 0.25
-SENSOR_JUMP_C = FSM_JUMP_THRESH_C
-SENSOR_CONFIRM_C = FSM_CONFIRM_THRESH_C
+STEADY_U_TOL = 0.15
+MIN_STEP_IDX = 3
+POWER_NORMAL_MULT = 1.2
+FSM_POWER_RESID_MULT = 1.35
+SNAP_SPIN_RESID_MULT = 0.85
+SNAP_EXCITATION_U_MIN = 0.18
+EXCITATION_U_MIN = 0.16
+ACTIVE_GATE_DB_MULT = 0.8
+SPINE_DEADBAND_VEL_DECAY = 0.40
 G2A_SLIDE_GAIN = 0.04
-G2A_SLIDE_RESID = 0.15
-G2A_DEADBAND_MULT = 1.35
-MARGIN_CAP = 4.0
-SURPRISE_DEADZONE_MULT = 0.8
-DIFFMETA_EPOCHS = 40
-DIFFMETA_LR = 0.06
-DIFFMETA_SPINE_REG = 12.0
-DIFFMETA_JUMP_GATE_WIDTH_C = 0.25
+G2A_BOUNDS_REL = (0.35, 1.20)
+G2A_RELAX_MULT = 0.60
+G2A_RELAX_RATE = 0.08
+VEL_DECAY = 0.50
+VEL_GAIN_INTERNAL = 1.0 - VEL_DECAY
+KP_BOUNDS = (10.0, 140.0)
+MARGIN_CAP_MULT = 4.0
 CEM_HORIZON = 10
 CEM_POP = 48
 CEM_ELITES = 8
@@ -77,12 +92,18 @@ CEM_ITERS = 6
 CEM_TARGET_C = 62.0
 
 
+def sha256_file(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest().upper()
+
+
 # ==============================================================================
-# 1. 2-Node 灰箱标定（仅用 calib_r2_nominal.csv）
+# 1. R4 2-Node 灰箱标定（仅用 data_r4/calib_r4_nominal.csv）
 # ==============================================================================
 
 @dataclass
-class GPUGreyBoxLaw:
+class GPUGreyBoxLawR4:
+    """R2 2-Node 能量守恒灰箱 + 解耦高频稳态噪声尺度 t_hf_scale / p_hf_scale。"""
     C1: float
     C2: float
     G12: float
@@ -92,6 +113,8 @@ class GPUGreyBoxLaw:
     k_p_nom: float
     p_resid_std: float = 2.0
     t_resid_std: float = 1.0
+    t_hf_scale: float = 0.75
+    p_hf_scale: float = 6.50
 
     def step_t(self, T1: float, T2: float, P: float, dt: float = DT,
                g2a: Optional[float] = None) -> Tuple[float, float]:
@@ -118,27 +141,12 @@ class GPUGreyBoxLaw:
         return out
 
 
-def load_csv_trace(csv_file: str) -> List[Dict]:
-    rows = []
-    with open(os.path.join(DATA_R2_DIR, csv_file), "r", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            rows.append({
-                "step": int(r["step"]),
-                "time_s": float(r["time_s"]),
-                "u": float(r["u"]),
-                "heavy_frac": float(r["heavy_frac"]),
-                "P_real": float(r["P_real"]),
-                "T_true": float(r["T_true"]),
-                "T_meas": float(r["T_meas"]),
-            })
-    return rows
-
-
-def calibrate_nominal_gpu_law(calib_rows: List[Dict]) -> GPUGreyBoxLaw:
-    """只用标称标定轨迹拟合 P = P_idle + k_p*u 与 2-Node 热阻网络。"""
+def calibrate_nominal_gpu_law_r4(calib_rows: List[Dict]) -> GPUGreyBoxLawR4:
+    """保持 R2 2-Node 拟合，另从连续 4 步稳态 u 窗口提取高频测温/功率噪声尺度。"""
     us = np.array([r["u"] for r in calib_rows], dtype=np.float64)
     Ps = np.array([r["P_real"] for r in calib_rows], dtype=np.float64)
     Ts = np.array([r["T_meas"] for r in calib_rows], dtype=np.float64)
+
     A = np.vstack([np.ones_like(us), us]).T
     sol_p, _, _, _ = np.linalg.lstsq(A, Ps, rcond=None)
     P_idle = float(np.clip(sol_p[0], 8.0, 26.0))
@@ -167,83 +175,148 @@ def calibrate_nominal_gpu_law(calib_rows: List[Dict]) -> GPUGreyBoxLaw:
     sol_t = least_squares(resid, x0=x0, bounds=(lb, ub), method="trf", max_nfev=180)
     C1, C2, G12, G2a, Tamb = [float(v) for v in sol_t.x]
     t_resid_std = float(np.sqrt(np.mean(sol_t.fun ** 2)))
-    return GPUGreyBoxLaw(C1, C2, G12, G2a, Tamb, P_idle, k_p_nom,
-                         p_resid_std=max(1.5, p_resid_std),
-                         t_resid_std=max(0.5, t_resid_std))
+
+    steady = [k for k in range(3, len(calib_rows))
+              if abs(us[k] - us[k - 1]) < 1e-3
+              and abs(us[k - 1] - us[k - 2]) < 1e-3
+              and abs(us[k - 2] - us[k - 3]) < 1e-3]
+    dT_steady = np.abs(np.array([Ts[k] - Ts[k - 1] for k in steady], dtype=np.float64))
+    dP_steady = np.abs(np.array([Ps[k] - Ps[k - 1] for k in steady], dtype=np.float64))
+    t_hf_scale = float(max(0.75, 0.50 * np.percentile(dT_steady, 95)))
+    p_hf_scale = float(max(6.5, min(8.5, np.percentile(dP_steady, 95))))
+
+    return GPUGreyBoxLawR4(
+        C1, C2, G12, G2a, Tamb, P_idle, k_p_nom,
+        p_resid_std=max(1.5, p_resid_std),
+        t_resid_std=max(0.5, t_resid_std),
+        t_hf_scale=t_hf_scale,
+        p_hf_scale=p_hf_scale,
+    )
 
 
-def load_r2_traces_zero_label() -> Tuple[List[List[Dict]], List[List[Dict]], Dict]:
-    """仅读取纯物理观测行，不向标定阶段暴露任何 split / family / chg / bias 标签。"""
+def load_csv_trace(csv_file: str) -> List[Dict]:
+    rows = []
+    with open(os.path.join(DATA_R4_DIR, csv_file), "r", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            rows.append({
+                "step": int(r["step"]),
+                "time_s": float(r["time_s"]),
+                "u": float(r["u"]),
+                "heavy_frac": float(r["heavy_frac"]),
+                "P_real": float(r["P_real"]),
+                "T_true": float(r["T_true"]),
+                "T_meas": float(r["T_meas"]),
+                "bias_injected_c": float(r.get("bias_injected_c", 0.0)),
+            })
+    return rows
+
+
+def load_r4_sealed_specs() -> Tuple[List[Dict], List[List[Dict]], Dict]:
+    """读取 20 条 R4 封存 test 轨迹（仅评测，绝不用于训练/调参）。"""
     with open(MANIFEST_JSON, "r", encoding="utf-8") as f:
         manifest = json.load(f)
-    dev_rows, test_specs = [], []
+    specs, traces = [], []
     for sp in manifest["traces"]:
-        csv_path = os.path.join(DATA_R2_DIR, sp["csv_file"])
-        if not os.path.exists(csv_path):
-            continue
-        rows = load_csv_trace(sp["csv_file"])
-        if sp["split"] == "dev":
-            dev_rows.append(rows)          # 5 条 dev 轨迹，严格仅含物理列
-        elif sp["split"] == "test":
-            test_specs.append((sp, rows))  # 15 条封存 test 轨迹，仅用于汇报分组
-    return dev_rows, test_specs, manifest
+        if sp["split"] == "test" and os.path.exists(os.path.join(DATA_R4_DIR, sp["csv_file"])):
+            specs.append(sp)
+            traces.append(load_csv_trace(sp["csv_file"]))
+    assert len(specs) == 20, f"R4 sealed test should be 20 traces, got {len(specs)}"
+    return specs, traces, manifest
 
 
 # ==============================================================================
-# 2. 在线 AxiomShift GPU 智能体（复用 core_manifold 三件套）
+# 2. 冻结 4 旋钮（10 旋钮，SHA-256 运行时校验）
 # ==============================================================================
 
 @dataclass
-class TB1StreamParams:
-    p_deadband_mult: float = 1.60
-    slide_alpha: float = 0.60
-    vel_gain: float = 0.35
-    snap_thresh_mult: float = 2.00
+class TB1R4Knobs:
+    """10 个 TB1 旋钮：前 4 个为 MAP 稀疏元学习冻结值，其余 6 个为固定默认值。"""
+    p_deadband_mult: float = 1.400292733643912
+    snap_thresh_mult: float = 1.2341273319417587
+    ema_mix: float = 0.49157305407174634
+    slide_alpha: float = 0.30713872220762983
+    vel_gain: float = 0.30
     margin_base_c: float = 1.20
     margin_surp_mult: float = 1.10
-    validation_status: str = EXPLORATORY_STATUS
+    danger_boost: float = 1.45
+    surprise_deadzone_mult: float = 0.80
+    sensor_jump_mult: float = 3.60
 
+
+def load_frozen_r4_knobs(method: str = "AxiomShift_R4_SparseDiffMeta") -> Tuple[TB1R4Knobs, Dict, str]:
+    """校验冻结参数 SHA-256 后直接返回指定方法的 10 旋钮。"""
+    actual = sha256_file(FROZEN_PARAMS_JSON)
+    if actual != FROZEN_R4_PARAMS_SHA256:
+        raise AssertionError(f"Frozen R4 params SHA-256 mismatch: {actual} != {FROZEN_R4_PARAMS_SHA256}")
+    with open(FROZEN_PARAMS_JSON, "r", encoding="utf-8") as f:
+        frozen = json.load(f)
+    assert frozen["status"] == "FROZEN_BEFORE_R4_COLLECTION", "Frozen parameter status invalid!"
+    assert frozen["selected_4_knobs"] == [
+        "p_deadband_mult", "snap_thresh_mult", "ema_mix", "slide_alpha"], "Learned knob set changed!"
+    return TB1R4Knobs(**frozen["frozen_knobs"][method]), frozen, actual
+
+
+def derived_thresholds(law: GPUGreyBoxLawR4, k: TB1R4Knobs) -> Dict[str, float]:
+    """模型误差相对阈值 + 与灰箱残差解耦的高频传感器/功率阈值。"""
+    p_db = k.p_deadband_mult * law.p_resid_std
+    sensor_jump_thresh = k.sensor_jump_mult * law.t_hf_scale
+    return {
+        "p_db": p_db,
+        "snap_th": k.snap_thresh_mult * law.p_resid_std,
+        "p_db_active": ACTIVE_GATE_DB_MULT * p_db,
+        "p_db_snap": SNAP_SPIN_RESID_MULT * p_db,
+        "sensor_jump_thresh": sensor_jump_thresh,
+        "sensor_confirm_thresh": 0.70 * sensor_jump_thresh,
+        "steady_p_raw_tol": law.p_hf_scale,
+        "danger_temp_margin": 1.0 * law.t_resid_std,
+        "g2a_deadband": max(1.0, 1.35 * law.t_resid_std),
+        "g2a_relax_th": G2A_RELAX_MULT * law.t_resid_std,
+        "margin_cap": MARGIN_CAP_MULT * max(1.0, law.t_resid_std),
+        "surprise_deadzone": k.surprise_deadzone_mult * law.t_resid_std,
+        "vel_decay": VEL_DECAY,
+        "vel_gain_internal": VEL_GAIN_INTERNAL,
+    }
+
+
+# ==============================================================================
+# 3. 在线 AxiomShift GPU 智能体（复用 core_manifold 三件套）
+# ==============================================================================
 
 class OnlineAxiomShiftGPUAgent:
-    """因果在线智能体：reset_state / predict_step / update_step / open_loop_rollout / plan_safe_duty_cem_mpc。"""
+    """因果在线智能体：predict_step / update_step / run_trace / plan_safe_duty_cem_mpc。"""
 
-    def __init__(self, law: GPUGreyBoxLaw, params: TB1StreamParams):
+    def __init__(self, law: GPUGreyBoxLawR4, params: TB1R4Knobs):
         self.law = law
         self.params = params
-        self.shield = DualLayerSafetyShield(
-            margin_base=params.margin_base_c,
-            margin_surp_mult=params.margin_surp_mult,
-            margin_cap=MARGIN_CAP,
-            deadzone=SURPRISE_DEADZONE_MULT * law.t_resid_std,
-        )
-        self.fsm = NonIdentifiableAbstainFSM(jump_thresh_c=SENSOR_JUMP_C,
-                                             confirm_thresh_c=SENSOR_CONFIRM_C)
-        self.p_db = params.p_deadband_mult * law.p_resid_std
-        self.snap_th = params.snap_thresh_mult * law.p_resid_std
-        self.g2a_deadband = max(1.0, G2A_DEADBAND_MULT * law.t_resid_std)
+        self.th = derived_thresholds(law, params)
         self.reset_state()
 
     def reset_state(self) -> None:
         law = self.law
         self.kp_state = ContinuousManifoldState(
             spine=np.array([law.k_p_nom], dtype=np.float64),
-            bounds_lo=np.array([10.0], dtype=np.float64),
-            bounds_hi=np.array([140.0], dtype=np.float64),
+            bounds_lo=np.array([KP_BOUNDS[0]], dtype=np.float64),
+            bounds_hi=np.array([KP_BOUNDS[1]], dtype=np.float64),
         )
-        self.fsm = NonIdentifiableAbstainFSM(jump_thresh_c=SENSOR_JUMP_C,
-                                             confirm_thresh_c=SENSOR_CONFIRM_C)
+        self.shield = DualLayerSafetyShield(
+            margin_base=self.params.margin_base_c,
+            margin_surp_mult=self.params.margin_surp_mult,
+            margin_cap=self.th["margin_cap"],
+            deadzone=self.th["surprise_deadzone"],
+        )
+        self.fsm = NonIdentifiableAbstainFSM()
         self.kp_vel = 0.0
         self.p_ema = 0.0
-        self.t_err_ema = 0.0
         self.p_res_ema_abs = 0.0
-        self.g2a_cur = law.G2a
+        self.t_err_ema = 0.0
         self.g2a_ema = 0.0
+        self.g2a_cur = law.G2a
         self.t2_est = law.Tamb
         self.t_prev = 58.0
-        self.t_prev_meas = 58.0
         self.last_tp = 58.0
         self.u_prev = 0.0
         self.p_prev = 0.0
+        self.t_prev_meas = 58.0
         self.step_idx = 0
         self.snapped_back = False
 
@@ -255,67 +328,82 @@ class OnlineAxiomShiftGPUAgent:
         self.last_tp = tp
         return tp, margin, tp + margin
 
-    def update_step(self, u: float, P_real: float, T_meas: float) -> str:
-        """观测当步后更新连续流形、散热系数与永久拒答 FSM；返回 FSM 状态。"""
-        law = self.law
+    def update_step(self, u: float, P_real: float, T_meas: float,
+                    u_prev: float, u_prev2: float, P_prev: float, T_meas_prev: float,
+                    t1_phys_next: float, t2_phys_next: float) -> str:
+        """观测当步后更新连续流形、散热系数与 R4 物理推演永久拒答 FSM。"""
+        law, k, th = self.law, self.params, self.th
         self.step_idx += 1
         kp_cur = float(self.kp_state.theta[0])
         kp_nom = law.k_p_nom
-        t1_phys_next, t2_phys_next = law.step_t(self.t_prev, self.t2_est, P_real, g2a=self.g2a_cur)
+        m = k.ema_mix
         p_res = P_real - (law.P_idle + kp_cur * u)
         p_spn_res = P_real - (law.P_idle + kp_nom * u)
-        self.p_ema = 0.55 * self.p_ema + 0.45 * p_res
-        self.p_res_ema_abs = 0.55 * self.p_res_ema_abs + 0.45 * abs(p_res)
-        power_normal = (self.p_res_ema_abs < self.p_db * 1.2) and (abs(p_res) < self.p_db * 1.2)
+        self.p_ema = m * self.p_ema + (1.0 - m) * p_res
+        self.p_res_ema_abs = m * self.p_res_ema_abs + (1.0 - m) * abs(p_res)
+        power_normal = (self.p_res_ema_abs < POWER_NORMAL_MULT * th["p_db"]
+                        and abs(p_res) < POWER_NORMAL_MULT * th["p_db"])
 
-        # 2 帧稳态跳变前锚点确认（帧 k 入 SUSPECT_1FRAME，帧 k+1 确认后永久 LOCKED_ABSTAIN）
-        self.fsm.observe_frame(T_meas, self.t_prev_meas, power_normal=power_normal,
-                               u_curr=u, u_prev=self.u_prev,
-                               P_curr=P_real, P_prev=self.p_prev,
-                               step_idx=self.step_idx)
-        self.u_prev = float(u)
-        self.p_prev = float(P_real)
-        t_err = abs(self.last_tp - T_meas)
-        self.t_err_ema = 0.55 * self.t_err_ema + 0.45 * t_err
+        step_fn = lambda t1, t2, P: law.step_t(t1, t2, P, g2a=self.g2a_cur)
+        self.fsm.observe_physics_frame(
+            step_fn=step_fn, step_idx=self.step_idx,
+            u_k=u, u_prev=u_prev, u_prev2=u_prev2,
+            P_real=P_real, P_prev=P_prev, p_res=p_res,
+            T_meas=T_meas, T_meas_prev=T_meas_prev,
+            t1_phys_next=t1_phys_next, t2_phys_next=t2_phys_next,
+            sensor_jump_thresh=th["sensor_jump_thresh"],
+            sensor_confirm_thresh=th["sensor_confirm_thresh"],
+            steady_p_raw_tol=th["steady_p_raw_tol"],
+            p_db=th["p_db"],
+            steady_u_tol=STEADY_U_TOL,
+            min_step_idx=MIN_STEP_IDX,
+            p_resid_mult=FSM_POWER_RESID_MULT,
+        )
+        self.u_prev, self.p_prev, self.t_prev_meas = u, P_real, T_meas
+        state = self.fsm.state
 
-        if self.fsm.state != self.fsm.NORMAL:
-            # 疑似或永久锁流：冻结物理参数与隐热管，t_prev 用物理推演值，绝不被毒化
+        if state != self.fsm.NORMAL:
+            # 疑似或永久锁流：冻结 kp/g2a，按物理推演更新隐热管，坏传感器帧永不毒化状态
             self.t2_est = t2_phys_next
             self.t_prev = t1_phys_next
-            self.t_prev_meas = float(T_meas)
-            return self.fsm.state
+            return state
 
+        t_err = abs(self.last_tp - T_meas)
+        self.t_err_ema = m * self.t_err_ema + (1.0 - m) * t_err
+
+        # 机制 A：高优先级主干秒回
         if (abs(kp_cur - kp_nom) > DEV_KP_REL * kp_nom
-                and abs(p_res) > self.snap_th
-                and abs(p_spn_res) < self.p_db * 0.85
-                and u >= 0.18):
-            # 机制 A：高优先级主干秒回
+                and abs(p_res) > th["snap_th"]
+                and abs(p_spn_res) < th["p_db_snap"] and u >= SNAP_EXCITATION_U_MIN):
             self.kp_state.snap_back()
             self.kp_vel = 0.0
             self.snapped_back = True
-        elif self.kp_state.signed_deadband_update(np.array([self.p_ema]), self.p_db, vel_decay=0.4):
-            # 机制 B：高惯性主干有符号抗噪死区
+        # 机制 B：高惯性主干有符号抗噪死区
+        elif self.kp_state.is_at_spine() and abs(self.p_ema) <= th["p_db"]:
+            self.kp_state.vel *= SPINE_DEADBAND_VEL_DECAY
             self.kp_vel = float(self.kp_state.vel[0])
-        elif u >= 0.16 and abs(self.p_ema) > self.p_db * 0.8:
-            # 机制 C：连续可滑动流形 + 危险低估侧非对称加速
-            kp_obs = float(np.clip((P_real - law.P_idle) / u, 10.0, 140.0))
-            step = self.kp_state.slide(np.array([kp_obs]), self.params.slide_alpha,
-                                       danger_side=(T_meas > self.last_tp + 1.0), danger_accel=1.45)
-            self.kp_state.update_velocity(step, decay=0.50, gain=0.50)
+        # 机制 C：连续可滑动流形 + 危险低估侧非对称加速
+        elif u >= EXCITATION_U_MIN and abs(self.p_ema) > th["p_db_active"]:
+            kp_obs = float(np.clip((P_real - law.P_idle) / u, *KP_BOUNDS))
+            danger_side = T_meas > self.last_tp + th["danger_temp_margin"]
+            step = self.kp_state.slide(np.array([kp_obs]), k.slide_alpha,
+                                       danger_side=danger_side, danger_accel=k.danger_boost)
+            self.kp_state.update_velocity(step, decay=th["vel_decay"], gain=th["vel_gain_internal"])
+            self.kp_vel = float(self.kp_state.vel[0])
+        else:
             self.kp_vel = float(self.kp_state.vel[0])
 
         # 热容连续性：平滑持续温升 -> 滑动追踪 G2a↓（不锁流）
         g2a_res = T_meas - t1_phys_next
-        self.g2a_ema = 0.6 * self.g2a_ema + 0.4 * g2a_res
-        if power_normal and abs(self.g2a_ema) > self.g2a_deadband and u >= 0.16:
+        self.g2a_ema = m * self.g2a_ema + (1.0 - m) * g2a_res
+        if power_normal and abs(self.g2a_ema) > th["g2a_deadband"] and u >= EXCITATION_U_MIN:
             self.g2a_cur = float(np.clip(self.g2a_cur - G2A_SLIDE_GAIN * self.g2a_ema,
-                                         0.35 * law.G2a, 1.20 * law.G2a))
-        elif abs(self.g2a_ema) < 0.6 * law.t_resid_std:
-            self.g2a_cur += 0.08 * (law.G2a - self.g2a_cur)
+                                         G2A_BOUNDS_REL[0] * law.G2a, G2A_BOUNDS_REL[1] * law.G2a))
+        elif abs(self.g2a_ema) < th["g2a_relax_th"]:
+            self.g2a_cur += G2A_RELAX_RATE * (law.G2a - self.g2a_cur)
         self.t2_est = t2_phys_next
-        self.t_prev = float(T_meas)
-        self.t_prev_meas = float(T_meas)
-        return self.fsm.state
+        self.t_prev = T_meas
+        return state
 
     def open_loop_rollout(self, us: np.ndarray, horizon: Optional[int] = None) -> List[float]:
         seq = np.asarray(us, dtype=np.float64)
@@ -325,7 +413,7 @@ class OnlineAxiomShiftGPUAgent:
         return self.law.rollout_u(self.t_prev, self.t2_est, seq, kp_plan, g2a=self.g2a_cur)
 
     def _enforce_temperature_cap(self, u_seq: np.ndarray, margin: float) -> Tuple[np.ndarray, float, float]:
-        """通过收缩占空比严格保证 T_upper = T_pred + DualLayerSafetyShield <= 66.0C。"""
+        """通过收缩占空比严格保证 T_upper = T_pred + DualLayerSafetyShield <= 66.0°C。"""
         cand = np.clip(u_seq.copy(), 0.0, 1.0)
         pred = np.array(self.open_loop_rollout(cand), dtype=np.float64)
         for _ in range(8):
@@ -346,7 +434,7 @@ class OnlineAxiomShiftGPUAgent:
                                target_c: float = CEM_TARGET_C,
                                t_upper_limit_c: float = T_REDLINE,
                                rng_seed: int = 7) -> Dict:
-        """轻量 CEM-MPC 占空比规划：硬约束 T_upper = T_pred + shield <= 66.0C。"""
+        """轻量 CEM-MPC 占空比规划：硬约束 T_upper = T_pred + shield <= 66.0°C。"""
         rng = np.random.RandomState(rng_seed)
         margin = self.shield.compute_margin(self.t_err_ema)
         pop = rng.uniform(0.0, 0.85, size=(population, horizon))
@@ -383,58 +471,69 @@ class OnlineAxiomShiftGPUAgent:
             "feasible": bool(best_upper <= t_upper_limit_c + 1e-9),
         }
 
-    def run_trace(self, rows: List[Dict]) -> Dict:
-        """单条轨迹因果评测（统计单位 = 轨迹，绝不把同轨迹帧当独立样本）。"""
+    def _pred_attr(self, g2a_drop_detected: bool, committed_kp_drop: bool) -> str:
+        if self.fsm.state == self.fsm.LOCKED_ABSTAIN:
+            return "Abstain"
+        if g2a_drop_detected and committed_kp_drop:
+            return "composite_G2a_kp_drop"
+        if g2a_drop_detected:
+            return "cooling_G2a_drop"
+        if self.snapped_back:
+            return "snap_back"
+        if committed_kp_drop:
+            return "power_slope_drop"
+        return "nominal"
+
+    def run_trace(self, rows: List[Dict], spec: Optional[Dict] = None) -> Dict:
+        """单条轨迹因果评测（统计单位 = 轨迹，真值 T_true 始终来自真实硅片）。"""
         self.reset_state()
+        law, k = self.law, self.params
         n = len(rows)
+        us = np.array([r["u"] for r in rows], dtype=np.float64)
+        Ps = np.array([r["P_real"] for r in rows], dtype=np.float64)
+        T_meas_all = np.array([r["T_meas"] for r in rows], dtype=np.float64)
         T_trues = np.array([r["T_true"] for r in rows], dtype=np.float64)
+        kp_nom, g2a_nom = law.k_p_nom, law.G2a
+
+        self.t_prev = float(T_meas_all[0])
+        self.t2_est = max(law.Tamb, T_meas_all[0] - Ps[0] / law.G12)
         pred_1step = np.zeros(n, dtype=np.float64)
         margins = np.zeros(n, dtype=np.float64)
-        pred_1step[0] = rows[0]["T_meas"]
-        margins[0] = self.params.margin_base_c
-        ol_2s, ol_5s = [], []
-        self.t_prev = float(rows[0]["T_meas"])
-        self.t_prev_meas = float(rows[0]["T_meas"])
-        self.t2_est = max(self.law.Tamb, rows[0]["T_meas"] - rows[0]["P_real"] / self.law.G12)
-
-        false_commit_run = 0
-        committed_kp_drop = False
-        g2a_drop_detected = False
+        pred_1step[0], margins[0] = T_meas_all[0], k.margin_base_c
+        ol_2s_errs, ol_5s_errs = [], []
+        false_commit_run, committed_kp_drop, g2a_drop_detected = 0, False, False
         abstain_frames = 0
-        calm_frames = 0
-        calm_dev_frames = 0
 
-        for k in range(1, n):
-            u_k = float(rows[k]["u"])
-            P_real = float(rows[k]["P_real"])
-            T_meas = float(rows[k]["T_meas"])
+        for k_idx in range(1, n):
+            u_k, P_real, T_meas = float(us[k_idx]), float(Ps[k_idx]), float(T_meas_all[k_idx])
+            u_prev = float(us[k_idx - 1])
+            u_prev2 = float(us[k_idx - 2]) if k_idx >= 2 else u_prev
+            P_prev = float(Ps[k_idx - 1])
+            T_meas_prev = float(T_meas_all[k_idx - 1])
+
             tp, mg, _ = self.predict_step(u_k)
-            pred_1step[k] = tp
-            margins[k] = mg
-            u_plan = float(self.kp_state.plan_step(vel_gain=self.params.vel_gain)[0])
-            for H, bag in ((OPEN_HORIZONS[0], ol_2s), (OPEN_HORIZONS[1], ol_5s)):
-                if k + H <= n:
-                    p_seq = np.array(self.law.rollout_u(self.t_prev, self.t2_est,
-                                                        np.array([rows[j]["u"] for j in range(k, k + H)]),
-                                                        u_plan, g2a=self.g2a_cur), dtype=np.float64)
-                    bag.append(float(np.mean(np.abs(p_seq - T_trues[k:k + H]))))
-            state = self.update_step(u_k, P_real, T_meas)
-            if state in (self.fsm.SUSPECT_1FRAME, self.fsm.LOCKED_ABSTAIN):
+            pred_1step[k_idx], margins[k_idx] = tp, mg
+            kp_plan = float(self.kp_state.plan_step(vel_gain=k.vel_gain)[0])
+            for H, bag in ((OPEN_HORIZONS[0], ol_2s_errs), (OPEN_HORIZONS[1], ol_5s_errs)):
+                if k_idx + H <= n:
+                    p_seq = np.array(law.rollout_u(self.t_prev, self.t2_est, us[k_idx:k_idx + H],
+                                                   kp_plan, g2a=self.g2a_cur), dtype=np.float64)
+                    bag.append(float(np.mean(np.abs(p_seq - T_trues[k_idx:k_idx + H]))))
+
+            t1_phys_next, t2_phys_next = law.step_t(self.t_prev, self.t2_est, P_real, g2a=self.g2a_cur)
+            state = self.update_step(u_k, P_real, T_meas, u_prev, u_prev2, P_prev, T_meas_prev,
+                                     t1_phys_next, t2_phys_next)
+            abstaining = state != self.fsm.NORMAL
+            if state == self.fsm.LOCKED_ABSTAIN:
                 abstain_frames += 1
-                continue
 
             kp_cur = float(self.kp_state.theta[0])
-            dev_now = ((abs(kp_cur - self.law.k_p_nom) / self.law.k_p_nom > DEV_KP_REL)
-                       or (abs(self.g2a_cur - self.law.G2a) / self.law.G2a > DEV_G2A_REL))
-            calm = (self.p_res_ema_abs < self.p_db * 1.2
-                    and abs(T_meas - float(rows[k - 1]["T_meas"])) <= SENSOR_JUMP_C)
-            if calm:
-                calm_frames += 1
-                calm_dev_frames += int(dev_now)
+            dev_now = ((abs(kp_cur - kp_nom) / kp_nom > DEV_KP_REL)
+                       or (abs(self.g2a_cur - g2a_nom) / g2a_nom > DEV_G2A_REL))
             false_commit_run = false_commit_run + 1 if dev_now else 0
             if false_commit_run >= FALSE_COMMIT_STEPS:
                 committed_kp_drop = True
-            if self.g2a_cur < 0.8 * self.law.G2a:
+            if self.g2a_cur < 0.8 * g2a_nom:
                 g2a_drop_detected = True
 
         under_errs = np.maximum(0.0, T_trues - pred_1step)
@@ -443,350 +542,140 @@ class OnlineAxiomShiftGPUAgent:
         fs_hits = int(np.sum(((pred_1step + margins) <= T_REDLINE) & danger_mask))
         safe_mask = T_trues <= T_SAFE_CHK
         over_cons = float(np.mean((pred_1step[safe_mask] + margins[safe_mask]) > T_REDLINE)) if np.any(safe_mask) else 0.0
-
-        if self.fsm.state == self.fsm.LOCKED_ABSTAIN:
-            pred_attr = "Abstain"
-        elif g2a_drop_detected and committed_kp_drop:
-            pred_attr = "composite_G2a_kp_drop"
-        elif g2a_drop_detected:
-            pred_attr = "cooling_G2a_drop"
-        elif self.snapped_back:
-            pred_attr = "snap_back"
-        elif committed_kp_drop:
-            pred_attr = "power_slope_drop"
-        else:
-            pred_attr = "nominal"
-
+        spec = spec or {}
         return {
+            "method": "AxiomShift_R4",
+            "trace_id": spec.get("id", "unknown"),
+            "family": spec.get("family", "unknown"),
+            "split": spec.get("split", "unknown"),
             "mae_1step": float(np.mean(np.abs(pred_1step - T_trues))),
-            "mae_2s": float(np.mean(ol_2s)) if ol_2s else 0.0,
-            "mae_5s": float(np.mean(ol_5s)) if ol_5s else 0.0,
+            "mae_2s": float(np.mean(ol_2s_errs)) if ol_2s_errs else 0.0,
+            "mae_5s": float(np.mean(ol_5s_errs)) if ol_5s_errs else 0.0,
             "under_mean": float(np.mean(under_errs)),
             "under_p99": float(np.percentile(under_errs, 99)),
             "n_danger": n_danger,
             "fs_bound_hits": fs_hits,
             "fs_rate": fs_hits / n_danger if n_danger > 0 else 0.0,
             "over_conservative_rate": over_cons,
-            "false_commit": committed_kp_drop,
-            "calm_dev_frac": calm_dev_frames / calm_frames if calm_frames > 0 else 0.0,
-            "g2a_drop_detected": g2a_drop_detected,
-            "abstain_frames": abstain_frames,
-            "fsm_state": self.fsm.state,
-            "pred_attr": pred_attr,
-            "kp_cur_final": float(self.kp_state.theta[0]),
-            "g2a_cur_final": float(self.g2a_cur),
+            "false_commit": bool(committed_kp_drop),
+            "sensor_locked": bool(self.fsm.state == self.fsm.LOCKED_ABSTAIN),
+            "abstain_frames": int(abstain_frames),
+            "pred_attr": self._pred_attr(g2a_drop_detected, committed_kp_drop),
         }
 
 
 # ==============================================================================
-# 3. 严格零标签混合自标定：Stage 1 CoordOpt + Stage 2 PyTorch DiffMeta + 融合
+# 4. 轨迹级汇总 + 与 R4 封存 JSON 逐数值断言（1e-6）
 # ==============================================================================
 
-def _zero_label_objective(recs: List[Dict]) -> float:
-    """纯因果无标签目标：多步误差 + 危险低估尾部 + 过度保守 + 误报安全 + 平静段无依据漂移。"""
-    n = max(1, len(recs))
-    return (float(np.mean([r["mae_5s"] for r in recs]))
-            + 0.5 * float(np.mean([r["under_p99"] for r in recs]))
-            + 2.0 * float(np.mean([r["over_conservative_rate"] for r in recs]))
-            + 0.5 * float(np.mean([r["fs_rate"] for r in recs if r["n_danger"] > 0] or [0.0]))
-            + 3.0 * float(np.mean([r["calm_dev_frac"] for r in recs])))
-
-
-def coord_search_all6_zero_label(dev_rows: List[List[Dict]], law: GPUGreyBoxLaw) -> Tuple[TB1StreamParams, float]:
-    """Stage 1：全 6 参数坐标网格优化，输入只有纯物理行，零标签。"""
-    best_p = TB1StreamParams()
-    grid = {
-        "p_deadband_mult": [1.2, 1.6, 2.0, 2.4],
-        "slide_alpha": [0.35, 0.55, 0.75, 0.85],
-        "vel_gain": [0.0, 0.2, 0.35, 0.5],
-        "snap_thresh_mult": [1.4, 2.0, 2.6],
-        "margin_base_c": [0.8, 1.2, 1.8, 2.4],
-        "margin_surp_mult": [0.6, 1.1, 1.6],
-    }
-
-    def objective(p: TB1StreamParams) -> float:
-        recs = [OnlineAxiomShiftGPUAgent(law, p).run_trace(rows) for rows in dev_rows]
-        return _zero_label_objective(recs)
-
-    best_obj = objective(best_p)
-    for _ in range(2):
-        for name, vals in grid.items():
-            cur = getattr(best_p, name)
-            for v in vals:
-                if abs(v - cur) < 1e-9:
-                    continue
-                cp = replace(best_p, **{name: float(v)})
-                o = objective(cp)
-                if o < best_obj - 1e-9:
-                    best_obj, best_p = o, cp
-    return best_p, best_obj
-
-
-class DifferentiableAxiomShift(nn.Module):
-    """
-    Stage 2：PyTorch 可微 AxiomShift。
-    零标签审计：forward_trace_loss(law, rows) 不含 family / is_sensor / is_ctrl 任何入参；
-    传感器异常纯因果处理 —— 观测 dT_meas 稳态跳变 > 3.5°C 且 power_normal（瞬时+EMA），配稳态 u/P 2 帧锚点确认；
-    主干正则为全轨迹统一小惩罚，替代 is_ctrl 标签。
-    """
-
-    def __init__(self, init_p: TB1StreamParams):
-        super().__init__()
-        self.log_p_db = nn.Parameter(torch.tensor(math.log(init_p.p_deadband_mult), dtype=torch.float64))
-        self.logit_alpha = nn.Parameter(torch.tensor(math.log(init_p.slide_alpha / (1.0 - init_p.slide_alpha + 1e-6)), dtype=torch.float64))
-        self.logit_vel = nn.Parameter(torch.tensor(math.log(init_p.vel_gain / (1.0 - init_p.vel_gain + 1e-6)), dtype=torch.float64))
-        self.log_snap = nn.Parameter(torch.tensor(math.log(init_p.snap_thresh_mult), dtype=torch.float64))
-        self.log_m_base = nn.Parameter(torch.tensor(math.log(init_p.margin_base_c), dtype=torch.float64))
-        self.log_m_surp = nn.Parameter(torch.tensor(math.log(init_p.margin_surp_mult), dtype=torch.float64))
-
-    def to_params(self) -> TB1StreamParams:
-        return TB1StreamParams(
-            p_deadband_mult=float(torch.exp(self.log_p_db).clamp(0.8, 3.8).item()),
-            slide_alpha=float(torch.sigmoid(self.logit_alpha).clamp(0.15, 0.96).item()),
-            vel_gain=float(torch.sigmoid(self.logit_vel).clamp(0.02, 0.90).item()),
-            snap_thresh_mult=float(torch.exp(self.log_snap).clamp(0.8, 3.5).item()),
-            margin_base_c=float(torch.exp(self.log_m_base).clamp(0.6, 3.5).item()),
-            margin_surp_mult=float(torch.exp(self.log_m_surp).clamp(0.05, 2.5).item()),
-        )
-
-    def forward_trace_loss(self, law: GPUGreyBoxLaw, rows: List[Dict]) -> torch.Tensor:
-        p_db = torch.exp(self.log_p_db).clamp(0.8, 3.8) * law.p_resid_std
-        alpha = torch.sigmoid(self.logit_alpha).clamp(0.15, 0.96)
-        vel_g = torch.sigmoid(self.logit_vel).clamp(0.02, 0.90)
-        snap_th = torch.exp(self.log_snap).clamp(0.8, 3.5) * law.p_resid_std
-        m_base = torch.exp(self.log_m_base).clamp(0.6, 3.5)
-        m_surp = torch.exp(self.log_m_surp).clamp(0.05, 2.5)
-
-        kp_nom = torch.tensor(law.k_p_nom, dtype=torch.float64)
-        kp_cur = kp_nom.clone()
-        kp_vel = torch.tensor(0.0, dtype=torch.float64)
-        p_ema = torch.tensor(0.0, dtype=torch.float64)
-        p_abs_ema = torch.tensor(0.0, dtype=torch.float64)
-        t_ema = torch.tensor(0.0, dtype=torch.float64)
-        t2 = torch.tensor(max(law.Tamb, rows[0]["T_meas"] - rows[0]["P_real"] / law.G12), dtype=torch.float64)
-        t_prev = torch.tensor(rows[0]["T_meas"], dtype=torch.float64)
-        t_meas_prev = float(rows[0]["T_meas"])
-        u_prev_t = torch.tensor(rows[0]["u"], dtype=torch.float64)
-        p_prev_t = torch.tensor(rows[0]["P_real"], dtype=torch.float64)
-        u_prev = float(rows[0]["u"])
-        p_prev = float(rows[0]["P_real"])
-        step_idx = 0
-
-        # 纯因果 2 帧稳态跳变锚点状态（不依赖任何真值标签，仅作冻结门控）
-        suspect = False
-        locked = False
-        anchor = None
-        pre_jump_u = None
-        jump_sign = 0
-
-        losses = []
-        h = 0.5 * DT
-        for k in range(1, len(rows)):
-            u_k = torch.tensor(rows[k]["u"], dtype=torch.float64)
-            P_real = torch.tensor(rows[k]["P_real"], dtype=torch.float64)
-            T_meas = torch.tensor(rows[k]["T_meas"], dtype=torch.float64)
-            T_true = torch.tensor(rows[k]["T_true"], dtype=torch.float64)
-            u_val = float(rows[k]["u"])
-            P_val = float(rows[k]["P_real"])
-            T_val = float(rows[k]["T_meas"])
-            step_idx += 1
-
-            # 严格因果前瞻预测当步温度
-            kp_plan = torch.clamp(kp_cur + vel_g * kp_vel, 10.0, 140.0)
-            p_hat = law.P_idle + kp_plan * u_k
-            t1_p, t2_p = t_prev, t2
-            for _ in range(2):
-                d1 = (p_hat - law.G12 * (t1_p - t2_p)) / law.C1
-                d2 = (law.G12 * (t1_p - t2_p) - law.G2a * (t2_p - law.Tamb)) / law.C2
-                t1_p = t1_p + h * d1
-                t2_p = t2_p + h * d2
-
-            err_t = t1_p - T_true
-            asym = torch.where(err_t < 0.0, torch.tensor(2.2, dtype=torch.float64),
-                               torch.tensor(1.0, dtype=torch.float64))
-            losses.append(asym * (err_t ** 2))
-
-            # 双层安全裕量损失（margin_base 由此获得真实梯度）
-            margin = m_base + m_surp * torch.relu(t_ema - SURPRISE_DEADZONE_MULT * law.t_resid_std)
-            over_miss = torch.relu(T_true - (t1_p + margin))
-            losses.append(4.0 * (over_miss ** 2) + 0.08 * (margin ** 2))
-
-            p_res = P_real - (law.P_idle + kp_cur * u_k)
-            p_spn_res = P_real - (law.P_idle + kp_nom * u_k)
-            t_res = torch.abs(t1_p - T_meas)
-            p_ema = 0.55 * p_ema + 0.45 * p_res
-            p_abs_ema = 0.55 * p_abs_ema + 0.45 * torch.abs(p_res)
-            t_ema = 0.55 * t_ema + 0.45 * t_res
-
-            power_normal = (bool((p_abs_ema < p_db * 1.2).item())
-                            and (abs(float(p_res.item())) < float((p_db * 1.2).item())))
-            dT_obs = T_val - t_meas_prev
-            if not locked:
-                if suspect:
-                    locked = (power_normal
-                              and abs(u_val - pre_jump_u) < FSM_STEADY_U_TOL
-                              and (T_val - anchor) * jump_sign > SENSOR_CONFIRM_C)
-                    suspect = False
-                    anchor = None
-                    pre_jump_u = None
-                    jump_sign = 0
-                elif (step_idx >= FSM_MIN_STEP_IDX
-                      and power_normal
-                      and abs(u_val - u_prev) < FSM_STEADY_U_TOL
-                      and abs(P_val - p_prev) < FSM_STEADY_P_TOL_W
-                      and abs(dT_obs) > SENSOR_JUMP_C):
-                    suspect = True
-                    anchor = t_meas_prev
-                    pre_jump_u = u_prev
-                    jump_sign = 1 if dT_obs > 0 else -1
-            t_meas_prev = T_val
-            u_prev = u_val
-            p_prev = P_val
-
-            # 可微因果跳变软门（由观测 dT_meas、瞬时+EMA 功耗正常性与稳态 u/P 直接驱动，无标签）
-            soft_power = torch.sigmoid(torch.minimum(p_db * 1.2 - p_abs_ema,
-                                                     p_db * 1.2 - torch.abs(p_res)) /
-                                       (0.25 * law.p_resid_std + 1e-4))
-            soft_steady_u = torch.sigmoid((FSM_STEADY_U_TOL - torch.abs(u_k - u_prev_t)) / 0.05)
-            soft_steady_p = torch.sigmoid((FSM_STEADY_P_TOL_W - torch.abs(P_real - p_prev_t)) / 3.0)
-            soft_jump = (torch.sigmoid(torch.tensor((abs(dT_obs) - SENSOR_JUMP_C) / DIFFMETA_JUMP_GATE_WIDTH_C,
-                                                    dtype=torch.float64))
-                         * soft_power * soft_steady_u * soft_steady_p
-                         * (0.0 if step_idx < FSM_MIN_STEP_IDX else 1.0))
-            freeze = torch.tensor(1.0 if (locked or suspect) else 0.0, dtype=torch.float64)
-            anomaly_gate = torch.clamp(soft_jump + freeze, 0.0, 1.0)
-
-            active_gate = torch.sigmoid((torch.abs(p_ema) - p_db) / (0.25 * law.p_resid_std + 1e-4))
-            snap_gate = torch.sigmoid((torch.abs(p_res) - snap_th) / (0.3 * law.p_resid_std + 1e-4)) * \
-                        torch.sigmoid((0.8 * p_db - torch.abs(p_spn_res)) / (0.3 * law.p_resid_std + 1e-4))
-            exc_gate = torch.sigmoid((u_k - 0.16) / 0.04)
-
-            kp_obs = torch.clamp((P_real - law.P_idle) / torch.clamp(u_k, min=0.12), 10.0, 140.0)
-            danger_boost = torch.where(T_meas > t1_p + 1.0, torch.tensor(1.45, dtype=torch.float64),
-                                       torch.tensor(1.0, dtype=torch.float64))
-            step_a = torch.clamp(alpha * danger_boost * active_gate * exc_gate * (1.0 - anomaly_gate), 0.0, 1.0)
-            kp_slid = (1.0 - step_a) * kp_cur + step_a * kp_obs
-            kp_next = (1.0 - snap_gate) * kp_slid + snap_gate * kp_nom
-            kp_vel = (1.0 - snap_gate) * (0.50 * kp_vel + 0.50 * (kp_next - kp_cur))
-            kp_cur = kp_next
-
-            # 统一小主干正则（替代原 is_ctrl 标签分支，对全部轨迹一视同仁）
-            losses.append(DIFFMETA_SPINE_REG * ((kp_cur - kp_nom) / kp_nom) ** 2)
-
-            # 用真实功耗更新隐热管 T2；疑似/锁流时 t_prev 用物理预测，避免污染
-            t1_n, t2_n = t_prev, t2
-            for _ in range(2):
-                d1 = (P_real - law.G12 * (t1_n - t2_n)) / law.C1
-                d2 = (law.G12 * (t1_n - t2_n) - law.G2a * (t2_n - law.Tamb)) / law.C2
-                t1_n = t1_n + h * d1
-                t2_n = t2_n + h * d2
-            t2 = t2_n
-            t_prev = (1.0 - anomaly_gate) * T_meas + anomaly_gate * t1_n
-            u_prev_t = u_k
-            p_prev_t = P_real
-
-        return torch.stack(losses).mean()
-
-
-def train_diffmeta_zero_label(dev_rows: List[List[Dict]], law: GPUGreyBoxLaw) -> Tuple[TB1StreamParams, List[float], Dict]:
-    """Stage 2：PyTorch 零标签可微自标定，返回融合后的双层裕量参数。"""
-    torch.manual_seed(42)
-    model = DifferentiableAxiomShift(TB1StreamParams())
-    opt = torch.optim.Adam(model.parameters(), lr=DIFFMETA_LR)
-    losses = []
-    for _ in range(DIFFMETA_EPOCHS):
-        opt.zero_grad()
-        tot = torch.tensor(0.0, dtype=torch.float64)
-        for rows in dev_rows:
-            tot = tot + model.forward_trace_loss(law, rows)
-        tot = tot / max(1, len(dev_rows))
-        tot.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
-        opt.step()
-        losses.append(float(tot.item()))
-    diff_p = model.to_params()
-    return diff_p, losses, asdict(diff_p)
-
-
-def fit_meta_zero_label(dev_rows: List[List[Dict]], law: GPUGreyBoxLaw) -> Dict:
-    """完整零标签混合自标定：Stage 1 全 6 参数 CoordOpt -> Stage 2 DiffMeta -> 双层融合。"""
-    coord_p, coord_obj = coord_search_all6_zero_label(dev_rows, law)
-    diff_p, diff_losses, _ = train_diffmeta_zero_label(dev_rows, law)
-    fused = fuse_dual_layer_margins(coord_p, diff_p)
-    final_p = TB1StreamParams(**{k: v for k, v in fused.params.items() if k in TB1StreamParams.__dataclass_fields__})
-    return {
-        "coord_params": coord_p,
-        "coord_objective": coord_obj,
-        "diff_params": diff_p,
-        "diff_losses": diff_losses,
-        "fused": fused,
-        "final_params": final_p,
-        "zero_label_audit": {
-            "coordopt_inputs": "仅 u / P_real / T_meas / T_true 物理列",
-            "diffmeta_inputs": "仅 u / P_real / T_meas / T_true 物理列",
-            "family_labels_passed": 0,
-            "is_sensor_labels_passed": 0,
-            "is_ctrl_labels_passed": 0,
-            "sensor_anomaly_rule": "纯因果稳态 dT_meas > 3.5°C + 瞬时&EMA power_normal + 稳态 u/P 2 帧前锚点确认",
-            "spine_regularization": "统一小惩罚 DIFFMETA_SPINE_REG=12.0",
-            "validation_status": EXPLORATORY_STATUS,
-        },
-    }
-
-
-# ==============================================================================
-# 4. 封存 15 条轨迹评测 + CEM-MPC 安全闭环仿真演示
-# ==============================================================================
-
-def _stats(vals: List[float]) -> Dict[str, float]:
+def traj_stats(vals: List[float]) -> Dict[str, float]:
     a = np.asarray(vals, dtype=np.float64)
     if a.size == 0:
-        return {"mean": 0.0, "std": 0.0, "median": 0.0, "p90": 0.0}
+        return {"mean": 0.0, "std": 0.0, "median": 0.0, "p90": 0.0, "n": 0}
     return {"mean": float(np.mean(a)), "std": float(np.std(a)),
-            "median": float(np.median(a)), "p90": float(np.percentile(a, 90))}
+            "median": float(np.median(a)), "p90": float(np.percentile(a, 90)),
+            "n": int(a.size)}
 
 
-def run_sealed_traces(test_specs: List[Tuple[Dict, List[Dict]]], law: GPUGreyBoxLaw,
-                      params: TB1StreamParams) -> Dict:
-    """15 条封存轨迹一次性评测（统计单位 = 轨迹）。"""
-    recs = []
-    for sp, rows in test_specs:
-        r = OnlineAxiomShiftGPUAgent(law, params).run_trace(rows)
-        r["trace_id"] = sp["id"]
-        r["family"] = sp["family"]
-        recs.append(r)
+def summarize_trajectories(recs: List[Dict]) -> Dict:
+    """轨迹级 mean±std / median / P90 + pooled 安全与 FSM 比率。"""
     danger_recs = [r for r in recs if r["n_danger"] > 0]
     n_danger = sum(r["n_danger"] for r in recs)
-    fs_hits = sum(r["fs_bound_hits"] for r in recs)
+    ctrls = [r for r in recs if r["family"] == "no_change_control"] or recs
     sens = [r for r in recs if r["family"] == "sensor_bias_nonid_injected"]
-    ctrls = [r for r in recs if r["family"] == "no_change_control"]
-    return {
-        "records": recs,
+    non_sens = [r for r in recs if r["family"] != "sensor_bias_nonid_injected"]
+    keys = ("mae_1step", "mae_2s", "mae_5s", "under_mean", "under_p99",
+            "over_conservative_rate", "abstain_frames")
+    out = {key: traj_stats([r[key] for r in recs]) for key in keys}
+    out.update({
         "n_traces": len(recs),
-        "mae_1step": _stats([r["mae_1step"] for r in recs]),
-        "mae_2s": _stats([r["mae_2s"] for r in recs]),
-        "mae_5s": _stats([r["mae_5s"] for r in recs]),
-        "under_p99": _stats([r["under_p99"] for r in recs]),
-        "over_conservative_rate": _stats([r["over_conservative_rate"] for r in recs]),
-        "pooled_fs_hits": fs_hits,
+        "n_sensor_traces": len(sens),
+        "n_non_sensor_traces": len(non_sens),
         "n_danger_frames": n_danger,
-        "pooled_fs_rate": fs_hits / max(1, n_danger),
+        "fs_bound_hits": sum(r["fs_bound_hits"] for r in recs),
+        "pooled_fs_rate": sum(r["fs_bound_hits"] for r in recs) / max(1, n_danger),
+        "false_safe_rate": traj_stats([r["fs_rate"] for r in danger_recs]),
         "false_commit_rate": sum(1 for r in ctrls if r["false_commit"]) / max(1, len(ctrls)),
-        "sensor_abstain_rate": sum(1 for r in sens if r["fsm_state"] == "LOCKED_ABSTAIN") / max(1, len(sens)),
-        "by_family": {fam: _stats([r["mae_5s"] for r in recs if r["family"] == fam])
-                      for fam in sorted(set(r["family"] for r in recs))},
+        "sensor_abstain_rate": sum(1 for r in sens if r["sensor_locked"]) / max(1, len(sens)),
+        "non_sensor_false_lock_rate": sum(1 for r in non_sens if r["sensor_locked"]) / max(1, len(non_sens)),
+        "by_family": {
+            fam: {
+                "n_traces": len(sub),
+                "mae_5s": traj_stats([r["mae_5s"] for r in sub]),
+                "sensor_locked_count": sum(1 for r in sub if r["sensor_locked"]),
+                "false_commit_count": sum(1 for r in sub if r["false_commit"]),
+            }
+            for fam in sorted(set(r["family"] for r in recs))
+            for sub in [[r for r in recs if r["family"] == fam]]
+        },
+    })
+    return out
+
+
+def composite_J(s: Dict) -> float:
+    """与 R3/R4 预注册完全一致的综合代价。"""
+    return (s["mae_5s"]["mean"] + 0.5 * s["under_p99"]["mean"]
+            + 6.0 * s["pooled_fs_rate"] + 2.0 * s["over_conservative_rate"]["mean"]
+            + 6.0 * s["false_commit_rate"]
+            + 5.0 * (1.0 - s["sensor_abstain_rate"])
+            + 10.0 * s["non_sensor_false_lock_rate"])
+
+
+def _assert_close(a, b, tol: float = 1e-6, path: str = "root") -> None:
+    if isinstance(a, dict) and isinstance(b, dict):
+        assert set(a) == set(b), f"{path}: keys differ {set(a) ^ set(b)}"
+        for key in a:
+            _assert_close(a[key], b[key], tol, f"{path}.{key}")
+    elif isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        assert len(a) == len(b), f"{path}: length {len(a)} != {len(b)}"
+        for i, (x, y) in enumerate(zip(a, b)):
+            _assert_close(x, y, tol, f"{path}[{i}]")
+    elif isinstance(a, (int, float, bool)) and isinstance(b, (int, float, bool)):
+        assert abs(float(a) - float(b)) <= tol, f"{path}: {a} != {b} (tol={tol})"
+    else:
+        assert a == b, f"{path}: {a} != {b}"
+
+
+def verify_r4_sealed_agreement(sums: Dict, recs: List[Dict]) -> Dict:
+    """与 results/tb1_r4_sealed_test_raw.json 逐数值断言一致（1e-6）。"""
+    with open(SEALED_RAW_JSON, "r", encoding="utf-8") as f:
+        ref = json.load(f)
+    method = "AxiomShift_R4_SparseDiffMeta"
+    _assert_close(sums, ref["summaries"][method], tol=1e-6, path="summaries")
+    _assert_close(recs, ref["raw_test_traces"][method], tol=1e-6, path="raw_test_traces")
+    return {"method": method, "tolerance": 1e-6, "n_traces": len(recs), "all_numeric_match": True}
+
+
+def run_sealed_r4_traces() -> Dict:
+    """在 20 条 R4 封存未见轨迹上跑合并统一核心并断言精确复现 R4 数值。"""
+    knobs, frozen, frozen_sha = load_frozen_r4_knobs()
+    law = calibrate_nominal_gpu_law_r4(load_csv_trace(os.path.basename(CALIB_CSV)))
+    specs, traces, manifest = load_r4_sealed_specs()
+    agent = OnlineAxiomShiftGPUAgent(law, knobs)
+    recs = [agent.run_trace(rows, sp) for sp, rows in zip(specs, traces)]
+    for rec in recs:
+        rec["method"] = "AxiomShift_R4_SparseDiffMeta"
+    sums = summarize_trajectories(recs)
+    agreement = verify_r4_sealed_agreement(sums, recs)
+    return {
+        "law": law,
+        "knobs": knobs,
+        "frozen_params": frozen,
+        "frozen_params_sha256": frozen_sha,
+        "manifest": manifest,
+        "records": recs,
+        "summary": sums,
+        "J": composite_J(sums),
+        "agreement": agreement,
     }
 
 
-def run_cem_mpc_demo(law: GPUGreyBoxLaw, params: TB1StreamParams,
-                     steps: int = 24) -> Dict:
+def run_cem_mpc_demo(law: GPUGreyBoxLawR4, params: TB1R4Knobs, steps: int = 24) -> Dict:
     """在标定 2-Node 定律的数字孪生上做短时 CEM-MPC 安全闭环仿真演示。"""
     agent = OnlineAxiomShiftGPUAgent(law, params)
     agent.reset_state()
-    # 从 0.17 占空比附近的物理稳态起步，避免冷启动大温跃触发 2 帧异常确认
     t1, t2 = 60.3, 49.5
-    agent.t_prev, agent.t2_est = t1, t2
-    agent.t_prev_meas = t1
+    agent.t_prev, agent.t2_est, agent.t_prev_meas = t1, t2, t1
     rng = np.random.RandomState(1234)
     upper_hist, true_hist, duty_hist, margin_hist = [], [], [], []
     n_upper_viol, n_true_viol = 0, 0
@@ -797,7 +686,9 @@ def run_cem_mpc_demo(law: GPUGreyBoxLaw, params: TB1StreamParams,
         P_real = law.P_idle + 0.92 * law.k_p_nom * u + rng.normal(0.0, law.p_resid_std * 0.4)
         t1, t2 = law.step_t(t1, t2, P_real, g2a=0.78 * law.G2a)
         T_meas = t1 + rng.normal(0.0, law.t_resid_std * 0.5)
-        agent.update_step(u, P_real, T_meas)
+        t1_phys_next, t2_phys_next = law.step_t(agent.t_prev, agent.t2_est, P_real, g2a=agent.g2a_cur)
+        agent.update_step(u, P_real, T_meas, agent.u_prev, agent.u_prev, agent.p_prev,
+                          agent.t_prev_meas, t1_phys_next, t2_phys_next)
         upper_hist.append(upper)
         true_hist.append(t1)
         duty_hist.append(u)
@@ -813,5 +704,15 @@ def run_cem_mpc_demo(law: GPUGreyBoxLaw, params: TB1StreamParams,
         "n_upper_violations": n_upper_viol,
         "n_true_redline_violations": n_true_viol,
         "fsm_state": agent.fsm.state,
-        "note": "标定 2-Node 定律数字孪生（g2a 退化 0.78x、kp 0.92x），非新增真机采集。",
+        "note": "R4 标定 2-Node 定律数字孪生（g2a 退化 0.78x、kp 0.92x），非新增真机采集。",
     }
+
+
+__all__ = [
+    "CALIB_CSV", "FROZEN_PARAMS_JSON", "FROZEN_R4_PARAMS_SHA256", "R4_VALIDATION_STATUS",
+    "TB1_DIR", "GPUGreyBoxLawR4", "TB1R4Knobs", "OnlineAxiomShiftGPUAgent",
+    "calibrate_nominal_gpu_law_r4", "composite_J", "derived_thresholds",
+    "load_csv_trace", "load_frozen_r4_knobs", "load_r4_sealed_specs",
+    "run_cem_mpc_demo", "run_sealed_r4_traces", "sha256_file",
+    "summarize_trajectories", "verify_r4_sealed_agreement",
+]
