@@ -1,0 +1,923 @@
+{
+  "source": "axiomshift_core/core_manifold.py :: ARCHITECTURE_MANIFEST['HUMAN_DECLARED_CONSTANTS']",
+  "n_total_constants": 97,
+  "category_counts": {
+    "A_Safety_Business": 23,
+    "B_Physical_Calib_Bounds": 36,
+    "C_Relative_Or_Mergeable": 29,
+    "D_Algorithmic_Knobs": 9
+  },
+  "group_category_counts": {
+    "core_fsm": {
+      "A_Safety_Business": 0,
+      "B_Physical_Calib_Bounds": 0,
+      "C_Relative_Or_Mergeable": 5,
+      "D_Algorithmic_Knobs": 0
+    },
+    "core_manifold": {
+      "A_Safety_Business": 0,
+      "B_Physical_Calib_Bounds": 0,
+      "C_Relative_Or_Mergeable": 7,
+      "D_Algorithmic_Knobs": 3
+    },
+    "TB1_GPU": {
+      "A_Safety_Business": 12,
+      "B_Physical_Calib_Bounds": 21,
+      "C_Relative_Or_Mergeable": 13,
+      "D_Algorithmic_Knobs": 1
+    },
+    "TB2_RTP": {
+      "A_Safety_Business": 11,
+      "B_Physical_Calib_Bounds": 15,
+      "C_Relative_Or_Mergeable": 4,
+      "D_Algorithmic_Knobs": 5
+    }
+  },
+  "c_class_new_forms": {
+    "core_fsm.jump_thresh_c": "sensor_jump_mult * max(0.85, law.t_resid_std)（默认 sensor_jump_mult=3.5，合并 TB1_GPU.sensor_jump_c）",
+    "core_fsm.confirm_thresh_c": "0.70 * sensor_jump_thresh（合并 TB1_GPU.sensor_confirm_c）",
+    "core_fsm.steady_u_tol": "steady_u_tol = 0.15（两处重复定义合并为一处共享常数）",
+    "core_fsm.steady_p_tol_w": "steady_p_tol = 4.0 * law.p_resid_std（合并 TB1_GPU.steady_p_tol_w）",
+    "core_fsm.min_step_idx": "min_step_idx = 3（两处重复定义合并为一处共享常数）",
+    "core_manifold.TB2_signed_ema_mix": "ema_mix = 0.55（统一替换 0.55/0.60/0.50 三处EMA系数）",
+    "core_manifold.TB2_vel_decay": "vel_decay = 0.50, vel_gain_internal = 1.0 - vel_decay（与 TB1/TB2 速度互补对合并）",
+    "core_manifold.TB2_vel_gain": "vel_gain_internal = 1.0 - vel_decay（合并 TB1_vel_gain 与 TB2_vel_gain）",
+    "core_manifold.TB1_vel_decay": "vel_decay = 0.50（合并 TB1_vel_decay/TB2_vel_decay），vel_gain_internal = 1.0 - vel_decay",
+    "core_manifold.TB1_vel_gain": "vel_gain_internal = 1.0 - vel_decay（合并 TB1_vel_gain 与 TB2_vel_gain）",
+    "core_manifold.TB2_spine_deadband_vel_decay": "spine_deadband_vel_decay = 0.40（合并 TB1/TB2 两处重复定义）",
+    "core_manifold.TB1_spine_deadband_vel_decay": "spine_deadband_vel_decay = 0.40（合并 TB1/TB2 两处重复定义）",
+    "TB1_GPU.sensor_jump_c": "sensor_jump_mult * max(0.85, law.t_resid_std)（合并 core_fsm.jump_thresh_c）",
+    "TB1_GPU.sensor_confirm_c": "0.70 * sensor_jump_thresh（合并 core_fsm.confirm_thresh_c）",
+    "TB1_GPU.steady_u_tol": "steady_u_tol = 0.15（合并 core_fsm.steady_u_tol）",
+    "TB1_GPU.steady_p_tol_w": "steady_p_tol = 4.0 * law.p_resid_std（合并 core_fsm.steady_p_tol_w）",
+    "TB1_GPU.min_step_idx": "min_step_idx = 3（合并 core_fsm.min_step_idx）",
+    "TB1_GPU.g2a_slide_resid_c": "g2a_deadband = max(1.0, 1.35 * law.t_resid_std)（合并进 g2a_deadband）",
+    "TB1_GPU.g2a_deadband_mult": "g2a_deadband = max(1.0, 1.35 * law.t_resid_std)",
+    "TB1_GPU.power_normal_ema_mult": "power_normal = (p_res_ema_abs < 1.2*p_db) and (abs(p_res) < 1.2*p_db)（统一共享 1.2 倍）",
+    "TB1_GPU.snap_kp_dev_rel": "0.15 * kp_nom（与 dev_kp_rel 合并为共享相对偏移判据）",
+    "TB1_GPU.snap_spn_resid_mult": "0.85 * p_db = 0.85 * p_deadband_mult * law.p_resid_std",
+    "TB1_GPU.danger_temp_margin_c": "danger_temp_margin = 1.0 * law.t_resid_std",
+    "TB1_GPU.margin_cap_c": "margin_cap = 4.0 * max(1.0, law.t_resid_std)",
+    "TB1_GPU.diffmeta_jump_gate_width_c": "0.25 * law.t_resid_std",
+    "TB2_RTP.soak_tol_c": "k * t_resid_std_RTP（按TB2标定噪声std确定k）",
+    "TB2_RTP.margin_cap_c": "k * t_resid_std_RTP（与TB1_GPU.margin_cap_c同构相对化）",
+    "TB2_RTP.under_danger_resid_c": "k * t_resid_std_RTP",
+    "TB2_RTP.optical_T0_shift_c": "k * t_resid_std_RTP"
+  },
+  "d_class_constants": [
+    "core_manifold.TB2_danger_accel",
+    "core_manifold.TB1_danger_boost",
+    "core_manifold.TB1_ema_mix",
+    "TB1_GPU.surprise_deadzone_mult",
+    "TB2_RTP.margin_base_c",
+    "TB2_RTP.margin_surp_mult",
+    "TB2_RTP.ood_uncertain_mult",
+    "TB2_RTP.optical_rmse_ratio",
+    "TB2_RTP.optical_rmse_strong_ratio"
+  ],
+  "tb1_r3_knob_mapping": {
+    "p_deadband_mult": "TB1StreamParams.p_deadband_mult（相对 law.p_resid_std）",
+    "slide_alpha": "TB1StreamParams.slide_alpha",
+    "vel_gain": "TB1StreamParams.vel_gain（与 vel_decay 合并为 1.0 - vel_decay）",
+    "snap_thresh_mult": "TB1StreamParams.snap_thresh_mult（相对 law.p_resid_std）",
+    "margin_base_c": "TB1StreamParams.margin_base_c",
+    "margin_surp_mult": "TB1StreamParams.margin_surp_mult",
+    "ema_mix": "core_manifold.TB1_ema_mix（统一 0.55/0.60/0.50）",
+    "danger_boost": "core_manifold.TB1_danger_boost",
+    "surprise_deadzone_mult": "TB1_GPU.surprise_deadzone_mult",
+    "sensor_jump_mult": "core_fsm.jump_thresh_c + TB1_GPU.sensor_jump_c（相对化合并）"
+  },
+  "entries": [
+    {
+      "path": "core_fsm.jump_thresh_c",
+      "group": "core_fsm",
+      "value": 3.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对温度跳变阈值，随标定噪声std相对化，且与TB1_GPU重复定义需合并",
+      "new_form": "sensor_jump_mult * max(0.85, law.t_resid_std)（默认 sensor_jump_mult=3.5，合并 TB1_GPU.sensor_jump_c）"
+    },
+    {
+      "path": "core_fsm.confirm_thresh_c",
+      "group": "core_fsm",
+      "value": 2.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对二次确认阈值，改为跳变门限的固定比例，且与TB1_GPU重复定义需合并",
+      "new_form": "0.70 * sensor_jump_thresh（合并 TB1_GPU.sensor_confirm_c）"
+    },
+    {
+      "path": "core_fsm.steady_u_tol",
+      "group": "core_fsm",
+      "value": 0.15,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "稳态占空比窗口容差，与 TB1_GPU.steady_u_tol 完全重复，合并为单一共享常数",
+      "new_form": "steady_u_tol = 0.15（两处重复定义合并为一处共享常数）"
+    },
+    {
+      "path": "core_fsm.steady_p_tol_w",
+      "group": "core_fsm",
+      "value": 15.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对功率稳态容差(W)，应相对功率残差噪声std归一化，且与TB1_GPU重复",
+      "new_form": "steady_p_tol = 4.0 * law.p_resid_std（合并 TB1_GPU.steady_p_tol_w）"
+    },
+    {
+      "path": "core_fsm.min_step_idx",
+      "group": "core_fsm",
+      "value": 3,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "最小因果观察步数，与 TB1_GPU.min_step_idx 完全重复，合并为单一共享常数",
+      "new_form": "min_step_idx = 3（两处重复定义合并为一处共享常数）"
+    },
+    {
+      "path": "core_manifold.TB2_danger_accel",
+      "group": "core_manifold",
+      "value": 2.2,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 危险低估侧非对称加速的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "core_manifold.TB1_danger_boost",
+      "group": "core_manifold",
+      "value": 1.45,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB1 危险低估侧非对称加速倍率，对应第8个候选旋钮 danger_boost",
+      "new_form": null
+    },
+    {
+      "path": "core_manifold.TB2_signed_ema_mix",
+      "group": "core_manifold",
+      "value": 0.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "TB2 有符号残差EMA平滑系数与TB1重复，统一为单一EMA因子",
+      "new_form": "ema_mix = 0.55（统一替换 0.55/0.60/0.50 三处EMA系数）"
+    },
+    {
+      "path": "core_manifold.TB1_ema_mix",
+      "group": "core_manifold",
+      "value": 0.55,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB1 统一EMA平滑因子，对应第7个候选旋钮 ema_mix",
+      "new_form": null
+    },
+    {
+      "path": "core_manifold.TB2_vel_decay",
+      "group": "core_manifold",
+      "value": 0.55,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "TB2 速度衰减与速度增益互补(0.55+0.45=1)，与TB1同构，合并为共享互补对",
+      "new_form": "vel_decay = 0.50, vel_gain_internal = 1.0 - vel_decay（与 TB1/TB2 速度互补对合并）"
+    },
+    {
+      "path": "core_manifold.TB2_vel_gain",
+      "group": "core_manifold",
+      "value": 0.45,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "TB2 速度增益与速度衰减互补，合并为单一共享互补关系",
+      "new_form": "vel_gain_internal = 1.0 - vel_decay（合并 TB1_vel_gain 与 TB2_vel_gain）"
+    },
+    {
+      "path": "core_manifold.TB1_vel_decay",
+      "group": "core_manifold",
+      "value": 0.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "TB1 速度衰减与速度增益互补(0.50+0.50=1)，合并为共享互补对",
+      "new_form": "vel_decay = 0.50（合并 TB1_vel_decay/TB2_vel_decay），vel_gain_internal = 1.0 - vel_decay"
+    },
+    {
+      "path": "core_manifold.TB1_vel_gain",
+      "group": "core_manifold",
+      "value": 0.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "TB1 速度增益与速度衰减互补，合并为单一共享互补关系",
+      "new_form": "vel_gain_internal = 1.0 - vel_decay（合并 TB1_vel_gain 与 TB2_vel_gain）"
+    },
+    {
+      "path": "core_manifold.TB2_spine_deadband_vel_decay",
+      "group": "core_manifold",
+      "value": 0.4,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "主干死区速度衰减与TB1数值完全相同，跨平台重复定义合并",
+      "new_form": "spine_deadband_vel_decay = 0.40（合并 TB1/TB2 两处重复定义）"
+    },
+    {
+      "path": "core_manifold.TB1_spine_deadband_vel_decay",
+      "group": "core_manifold",
+      "value": 0.4,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "主干死区速度衰减与TB2数值完全相同，跨平台重复定义合并",
+      "new_form": "spine_deadband_vel_decay = 0.40（合并 TB1/TB2 两处重复定义）"
+    },
+    {
+      "path": "TB1_GPU.dt_s",
+      "group": "TB1_GPU",
+      "value": 0.5,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "采样控制周期，物理时间离散化基础量",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.T_redline_c",
+      "group": "TB1_GPU",
+      "value": 66.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "安全红线温度硬边界，不可学习或调参",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.T_safe_check_c",
+      "group": "TB1_GPU",
+      "value": 63.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "过度保守率评估的安全判定温度，属评测协议",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.T_hard_fuse_c",
+      "group": "TB1_GPU",
+      "value": 76.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "硬件熔断保护温度，绝对安全红线",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.open_loop_horizons_steps",
+      "group": "TB1_GPU",
+      "value": [
+        4,
+        10
+      ],
+      "category": "A_Safety_Business",
+      "rationale_zh": "2s/5s 纯开环评测时域长度，属评测协议尺寸",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.false_commit_streak_steps",
+      "group": "TB1_GPU",
+      "value": 4,
+      "category": "A_Safety_Business",
+      "rationale_zh": "假提交连续步数判据，属评测协议口径",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.dev_kp_rel",
+      "group": "TB1_GPU",
+      "value": 0.15,
+      "category": "A_Safety_Business",
+      "rationale_zh": "假提交的 kp 相对偏移判据，属评测协议口径",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.dev_g2a_rel",
+      "group": "TB1_GPU",
+      "value": 0.25,
+      "category": "A_Safety_Business",
+      "rationale_zh": "假提交的 G2a 相对偏移判据，属评测协议口径",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.sensor_jump_c",
+      "group": "TB1_GPU",
+      "value": 3.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对传感器跳变阈值，与 core_fsm.jump_thresh_c 重复且需噪声相对化",
+      "new_form": "sensor_jump_mult * max(0.85, law.t_resid_std)（合并 core_fsm.jump_thresh_c）"
+    },
+    {
+      "path": "TB1_GPU.sensor_confirm_c",
+      "group": "TB1_GPU",
+      "value": 2.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对传感器二次确认阈值，与 core_fsm.confirm_thresh_c 重复且需相对化",
+      "new_form": "0.70 * sensor_jump_thresh（合并 core_fsm.confirm_thresh_c）"
+    },
+    {
+      "path": "TB1_GPU.steady_u_tol",
+      "group": "TB1_GPU",
+      "value": 0.15,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "稳态占空比容差，与 core_fsm.steady_u_tol 重复，合并共享",
+      "new_form": "steady_u_tol = 0.15（合并 core_fsm.steady_u_tol）"
+    },
+    {
+      "path": "TB1_GPU.steady_p_tol_w",
+      "group": "TB1_GPU",
+      "value": 15.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对功率稳态容差(W)，应按功率残差噪声std相对化",
+      "new_form": "steady_p_tol = 4.0 * law.p_resid_std（合并 core_fsm.steady_p_tol_w）"
+    },
+    {
+      "path": "TB1_GPU.min_step_idx",
+      "group": "TB1_GPU",
+      "value": 3,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "最小观察步数，与 core_fsm.min_step_idx 重复，合并共享",
+      "new_form": "min_step_idx = 3（合并 core_fsm.min_step_idx）"
+    },
+    {
+      "path": "TB1_GPU.g2a_slide_gain",
+      "group": "TB1_GPU",
+      "value": 0.04,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "G2a 热对流滑动数值步长，保证热容连续性更新的数值稳定性",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.g2a_slide_resid_c",
+      "group": "TB1_GPU",
+      "value": 0.15,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对G2a滑动残差死区，已并入噪声相对的G2a死区门限",
+      "new_form": "g2a_deadband = max(1.0, 1.35 * law.t_resid_std)（合并进 g2a_deadband）"
+    },
+    {
+      "path": "TB1_GPU.g2a_deadband_mult",
+      "group": "TB1_GPU",
+      "value": 1.35,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "G2a死区绝对倍率需乘以残差std，并与 g2a_slide_resid_c 合并",
+      "new_form": "g2a_deadband = max(1.0, 1.35 * law.t_resid_std)"
+    },
+    {
+      "path": "TB1_GPU.g2a_bounds_rel",
+      "group": "TB1_GPU",
+      "value": [
+        0.35,
+        1.2
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "G2a 相对标称值的物理守恒上下界，防止发散",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.kp_bounds_w_per_u",
+      "group": "TB1_GPU",
+      "value": [
+        10.0,
+        140.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "功率斜率 kp 的物理参数标定边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.excitation_u_min",
+      "group": "TB1_GPU",
+      "value": 0.16,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "占空比可辨识激励下限，属物理辨识边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.snap_excitation_u_min",
+      "group": "TB1_GPU",
+      "value": 0.18,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "主干秒回所需最小激励占空比，属物理辨识边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.power_normal_ema_mult",
+      "group": "TB1_GPU",
+      "value": 1.2,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "功率正常判据的EMA与瞬时两处倍数相同，合并为单一共享系数",
+      "new_form": "power_normal = (p_res_ema_abs < 1.2*p_db) and (abs(p_res) < 1.2*p_db)（统一共享 1.2 倍）"
+    },
+    {
+      "path": "TB1_GPU.snap_kp_dev_rel",
+      "group": "TB1_GPU",
+      "value": 0.15,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "秒回所需kp相对偏移与假提交判据 dev_kp_rel 重复(0.15)，合并共享",
+      "new_form": "0.15 * kp_nom（与 dev_kp_rel 合并为共享相对偏移判据）"
+    },
+    {
+      "path": "TB1_GPU.snap_spn_resid_mult",
+      "group": "TB1_GPU",
+      "value": 0.85,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "秒回判据已相对 p_db 表达，与其他 p_db 倍率门限统一归类",
+      "new_form": "0.85 * p_db = 0.85 * p_deadband_mult * law.p_resid_std"
+    },
+    {
+      "path": "TB1_GPU.danger_temp_margin_c",
+      "group": "TB1_GPU",
+      "value": 1.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对危险侧温度裕量(°C)，改为温度残差噪声std倍数",
+      "new_form": "danger_temp_margin = 1.0 * law.t_resid_std"
+    },
+    {
+      "path": "TB1_GPU.surprise_deadzone_mult",
+      "group": "TB1_GPU",
+      "value": 0.8,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "惊奇度死区连续调节倍率，对应第9个候选旋钮 surprise_deadzone_mult",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.margin_cap_c",
+      "group": "TB1_GPU",
+      "value": 4.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对安全裕量上限(°C)，改为温度残差噪声std相对上限",
+      "new_form": "margin_cap = 4.0 * max(1.0, law.t_resid_std)"
+    },
+    {
+      "path": "TB1_GPU.calib_P_idle_bounds_w",
+      "group": "TB1_GPU",
+      "value": [
+        8.0,
+        26.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时空载功率 P_idle 的物理搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_k_p_bounds_w_per_u",
+      "group": "TB1_GPU",
+      "value": [
+        30.0,
+        140.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时功率斜率 k_p 的物理搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_thermal_bounds.C1",
+      "group": "TB1_GPU",
+      "value": [
+        0.8,
+        25.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时热容 C1 的物理守恒搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_thermal_bounds.C2",
+      "group": "TB1_GPU",
+      "value": [
+        12.0,
+        180.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时热容 C2 的物理守恒搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_thermal_bounds.G12",
+      "group": "TB1_GPU",
+      "value": [
+        0.8,
+        12.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时节点导热 G12 的物理守恒搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_thermal_bounds.G2a",
+      "group": "TB1_GPU",
+      "value": [
+        0.6,
+        8.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时对流散热 G2a 的物理守恒搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.calib_thermal_bounds.Tamb",
+      "group": "TB1_GPU",
+      "value": [
+        30.0,
+        49.0
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "标定时环境温度 Tamb 的物理守恒搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.diffmeta_epochs",
+      "group": "TB1_GPU",
+      "value": 40,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "元学习数值优化迭代次数上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.diffmeta_lr",
+      "group": "TB1_GPU",
+      "value": 0.06,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "元学习数值优化步长上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.diffmeta_grad_clip",
+      "group": "TB1_GPU",
+      "value": 2.0,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "元学习梯度范数裁剪的数值稳定上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.diffmeta_spine_reg_weight",
+      "group": "TB1_GPU",
+      "value": 12.0,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "主干正则化固定数值阻尼权重",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.diffmeta_jump_gate_width_c",
+      "group": "TB1_GPU",
+      "value": 0.25,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对软门控宽度(°C)，改为温度残差噪声std相对宽度",
+      "new_form": "0.25 * law.t_resid_std"
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.horizon_steps",
+      "group": "TB1_GPU",
+      "value": 10,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "CEM-MPC 规划时域步数，数值求解器尺寸上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.population",
+      "group": "TB1_GPU",
+      "value": 48,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "CEM-MPC 种群规模，数值求解器迭代上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.elites",
+      "group": "TB1_GPU",
+      "value": 8,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "CEM-MPC 精英样本数，数值求解器结构上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.iterations",
+      "group": "TB1_GPU",
+      "value": 6,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "CEM-MPC 采样迭代次数上限",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.target_c",
+      "group": "TB1_GPU",
+      "value": 62.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "CEM-MPC 安全规划目标温度，属安全业务目标",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.T_upper_limit_c",
+      "group": "TB1_GPU",
+      "value": 66.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "CEM-MPC 硬约束温度上限，等同安全红线",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.violation_weight",
+      "group": "TB1_GPU",
+      "value": 60.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "安全越界惩罚代价权重，属安全业务权重",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.smooth_weight",
+      "group": "TB1_GPU",
+      "value": 0.5,
+      "category": "A_Safety_Business",
+      "rationale_zh": "控制平滑代价权重，属业务代价权重",
+      "new_form": null
+    },
+    {
+      "path": "TB1_GPU.cem_mpc.energy_weight",
+      "group": "TB1_GPU",
+      "value": 0.02,
+      "category": "A_Safety_Business",
+      "rationale_zh": "能耗代价权重，属业务代价权重",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.dt_s",
+      "group": "TB2_RTP",
+      "value": 0.25,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "TB2 采样控制周期，物理时间离散化基础量",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.recipe_steps",
+      "group": "TB2_RTP",
+      "value": 80,
+      "category": "A_Safety_Business",
+      "rationale_zh": "配方评测轨迹步数，属评测协议尺寸",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.T_standby_c",
+      "group": "TB2_RTP",
+      "value": 400.0,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "待机温度物理锚点，属热过程物理边界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.T_target_c",
+      "group": "TB2_RTP",
+      "value": 1000.0,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "配方目标温度物理锚点，属热过程物理边界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.soak_tol_c",
+      "group": "TB2_RTP",
+      "value": 8.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对均温容差(°C)，应改为TB2温度残差std相对形式",
+      "new_form": "k * t_resid_std_RTP（按TB2标定噪声std确定k）"
+    },
+    {
+      "path": "TB2_RTP.T_peak_redline_c",
+      "group": "TB2_RTP",
+      "value": 1020.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "峰值温度安全红线，不可调参",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.delta_T_redline_c",
+      "group": "TB2_RTP",
+      "value": 15.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "升温速率/温差安全红线，不可调参",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.standby_optical_invariant_c",
+      "group": "TB2_RTP",
+      "value": 4.2,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "待机光学不变量物理常数，属物理守恒边界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.numerical_reg_fixed",
+      "group": "TB2_RTP",
+      "value": 0.1,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "高斯-牛顿固定数值阻尼",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.slide_reg_scale",
+      "group": "TB2_RTP",
+      "value": 16.0,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "流形滑动正则化数值尺度",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.max_nfev_slide",
+      "group": "TB2_RTP",
+      "value": 16,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "流形滑动求解器最大函数评估次数上限",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.max_nfev_recipe",
+      "group": "TB2_RTP",
+      "value": 22,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "配方优化求解器最大函数评估次数上限",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.recipe_bounds",
+      "group": "TB2_RTP",
+      "value": [
+        0.05,
+        0.98
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "配方灯管功率物理上下界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.theta_bounds_lo",
+      "group": "TB2_RTP",
+      "value": [
+        0.62,
+        0.62,
+        0.62,
+        0.35
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "三区流形参数物理下界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.theta_bounds_hi",
+      "group": "TB2_RTP",
+      "value": [
+        1.02,
+        1.02,
+        1.02,
+        1.05
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "三区流形参数物理上界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.margin_base_c",
+      "group": "TB2_RTP",
+      "value": 1.8,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 双层安全护盾基础裕量的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.margin_surp_mult",
+      "group": "TB2_RTP",
+      "value": 1.15,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 惊奇度安全裕量放大倍率的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.margin_cap_c",
+      "group": "TB2_RTP",
+      "value": 8.0,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对安全裕量上限(°C)，应改为TB2温度残差std相对形式",
+      "new_form": "k * t_resid_std_RTP（与TB1_GPU.margin_cap_c同构相对化）"
+    },
+    {
+      "path": "TB2_RTP.under_danger_resid_c",
+      "group": "TB2_RTP",
+      "value": 1.8,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对危险低估残差阈值(°C)，应改为TB2温度残差std相对形式",
+      "new_form": "k * t_resid_std_RTP"
+    },
+    {
+      "path": "TB2_RTP.ood_uncertain_mult",
+      "group": "TB2_RTP",
+      "value": 1.4,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 OOD 不确定性放大倍率的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_eps_fit_rmse_c",
+      "group": "TB2_RTP",
+      "value": 3.8,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "光学发射率拟合RMSE标定边界，属物理标定不确定度",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_eps_bounds",
+      "group": "TB2_RTP",
+      "value": [
+        0.82,
+        1.18
+      ],
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "光学发射率物理搜索边界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_T0_shift_c",
+      "group": "TB2_RTP",
+      "value": 3.5,
+      "category": "C_Relative_Or_Mergeable",
+      "rationale_zh": "绝对光学温漂阈值(°C)，应改为TB2温度残差std相对形式",
+      "new_form": "k * t_resid_std_RTP"
+    },
+    {
+      "path": "TB2_RTP.optical_OPT_est_min",
+      "group": "TB2_RTP",
+      "value": 0.032,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "光学 OPT 估计物理下限",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_rmse_ratio",
+      "group": "TB2_RTP",
+      "value": 1.3,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 光学 OOD 判据 RMSE 比值的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_OPT_est_strong",
+      "group": "TB2_RTP",
+      "value": 0.038,
+      "category": "B_Physical_Calib_Bounds",
+      "rationale_zh": "强光学异常时的 OPT 物理估计边界",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.optical_rmse_strong_ratio",
+      "group": "TB2_RTP",
+      "value": 0.88,
+      "category": "D_Algorithmic_Knobs",
+      "rationale_zh": "TB2 强光学异常 RMSE 比值的真结构调节旋钮",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.probe_wafer_cost",
+      "group": "TB2_RTP",
+      "value": 0.35,
+      "category": "A_Safety_Business",
+      "rationale_zh": "探针晶圆计费代价权重，属业务代价",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.offline_tc_cost",
+      "group": "TB2_RTP",
+      "value": 0.5,
+      "category": "A_Safety_Business",
+      "rationale_zh": "离线TC计费代价权重，属业务代价",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.oos_wafer_cost",
+      "group": "TB2_RTP",
+      "value": 1.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "OOS晶圆计费代价权重，属业务代价",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.scrap_wafer_cost",
+      "group": "TB2_RTP",
+      "value": 3.0,
+      "category": "A_Safety_Business",
+      "rationale_zh": "报废晶圆计费代价权重，属业务代价",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.lots",
+      "group": "TB2_RTP",
+      "value": 40,
+      "category": "A_Safety_Business",
+      "rationale_zh": "评测批次数，属评测协议尺寸",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.wafers_per_lot",
+      "group": "TB2_RTP",
+      "value": 15,
+      "category": "A_Safety_Business",
+      "rationale_zh": "每批晶圆数，属评测协议尺寸",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.sealed_seeds",
+      "group": "TB2_RTP",
+      "value": [
+        900,
+        901,
+        902,
+        903,
+        904,
+        905,
+        906,
+        907
+      ],
+      "category": "A_Safety_Business",
+      "rationale_zh": "封存集随机种子列表，属评测协议种子",
+      "new_form": null
+    },
+    {
+      "path": "TB2_RTP.frozen_simulator_sha256",
+      "group": "TB2_RTP",
+      "value": "082F4FBAEAFA8E4E1EBA3C2E80DDC75BE542D33BD6195F54F2BCC92E655C4E41",
+      "category": "A_Safety_Business",
+      "rationale_zh": "冻结仿真器SHA-256校验值，属不可变封存凭据",
+      "new_form": null
+    }
+  ]
+}

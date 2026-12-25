@@ -1,0 +1,171 @@
+{
+  "protocol_version": "rtx5070_tb1_round3_prereg_v3.0_FROZEN",
+  "created_date": "2026-12-25",
+  "status": "FROZEN_BEFORE_R3_COLLECTION",
+  "claim_boundary": "台架 1 Round 3（RTX 5070 Laptop GPU 全新封存多轨迹真硅片桥接台架）：只验证底层物理一致性机制、稀疏旋钮可辨识性与零标签元学习；不等价于晶圆厂实际产线。所有元学习只使用历史 dev 物理信号，绝不接触 Round 3 sealed test 或 Round 2 *_r2_test_*.csv。",
+  "hardware_and_safety": {
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "sample_dt_s": 0.50,
+    "micro_pwm_hz": 125,
+    "t_redline_c": 66.0,
+    "t_hard_fuse_c": 76.0,
+    "cooldown_target_c": 49.0,
+    "cooldown_max_wait_s": 15.0,
+    "data_dir": "rtx5070_bridge_testbed/data_r3/",
+    "collector": "collect_tb1_r3_auto.py",
+    "manifest": "data_r3/tb1_r3_manifest.json"
+  },
+  "constant_audit": {
+    "source": "results/r3_constants_classification.json",
+    "n_total_constants": 97,
+    "category_counts": {
+      "A_Safety_Business": 23,
+      "B_Physical_Calib_Bounds": 36,
+      "C_Relative_Or_Mergeable": 29,
+      "D_Algorithmic_Knobs": 9
+    },
+    "audit_chain": "97 flattened constants -> 23 A (safety/business frozen) + 36 B (physical calibration bounds frozen) + 29 C (relativized to noise std / merged into shared thresholds) + 9 D (algorithmic knobs) + 1 merged EMA/split-velocity duplicate -> 10 TB1 candidate knobs in TB1R3Knobs -> ±30% OAT sensitivity scan on 17 historical dev traces -> 4 sensitive learned + 5 insensitive fixed + 1 discrete FSM gate fixed",
+    "tb1_candidate_knobs": 10,
+    "sensitivity_evidence": "results/tb1_r3_sensitivity_scan.json",
+    "selected_4_learned_knobs": [
+      "p_deadband_mult",
+      "snap_thresh_mult",
+      "ema_mix",
+      "slide_alpha"
+    ],
+    "insensitive_5_fixed_at_defaults": {
+      "vel_gain": 0.30,
+      "margin_base_c": 1.20,
+      "margin_surp_mult": 1.10,
+      "danger_boost": 1.45,
+      "surprise_deadzone_mult": 0.80
+    },
+    "discrete_fsm_gate_fixed_at_default": {
+      "sensor_jump_mult": 3.50
+    },
+    "fixed_shared_safety_margins": {
+      "margin_base_c": 1.20,
+      "margin_surp_mult": 1.10,
+      "reason": "共享同一底座裕量与惊奇度放大系数，剥离 R2 中裕量膨胀混淆（margin-inflation confound）"
+    }
+  },
+  "r2_diffmeta_failure_diagnosis": {
+    "evidence": "results/tb1_r2_sealed_test_raw.json",
+    "learned_6_knobs": {
+      "p_deadband_mult": 1.6466,
+      "slide_alpha": 0.4630,
+      "vel_gain": 0.7643,
+      "snap_thresh_mult": 1.6499,
+      "margin_base_c": 1.4241,
+      "margin_surp_mult": 0.2200
+    },
+    "root_causes": [
+      "过参数化：6 个可微旋钮中 margin_surp_mult 在 17 条 dev 上 ±30% OAT 敏感度仅 0.254%（最平坦），却仍被 PyTorch 端到端学至下界 0.22，属于纯噪声过拟合。",
+      "裕量膨胀混淆：margin_base_c 被抬高至 1.4241，使 DiffMeta 相对 CoordOpt（margin_base_c=0.80, margin_surp_mult=0.60）的增益无法与单纯抬高安全裕量分离；预注册判据 v10_5_beats_v10_4_5s_or_p99 = False、diffmeta_beats_matchedmargin_5s_or_p99 = False。",
+      "开发样本过小：R2 DiffMeta 仅在 5 条 dev 轨迹上训练，6 维自由度 / 5 条轨迹导致高方差；sensor_abstain_ge_70pct = False。",
+      "训练目标与评测错位：R2 以 1-step 误差为主，而封存评测核心是 2s/5s 纯开环 MAE 与危险低估 P99。"
+    ]
+  },
+  "r3_scientific_fixes": [
+    "1) Sparse 4-knob learning only: ['p_deadband_mult', 'snap_thresh_mult', 'ema_mix', 'slide_alpha']; 其余 6 个旋钮严格固定在 TB1R3Knobs 标称默认，禁止梯度或网格更新。",
+    "2) Fixed shared safety margins (margin_base_c=1.20, margin_surp_mult=1.10) across AxiomShift_R3_Default / AxiomShift_R3_SparseCoordOpt / AxiomShift_R3_SparseDiffMeta，彻底消除 margin-inflation confound。",
+    "3) Gaussian MAP physical prior regularization anchored at TB1R3Knobs defaults (1.60, 2.00, 0.55, 0.55) with natural-parameter scales (0.50, 0.50, 0.15, 0.18) and weight 0.08，抑制小样本漂移与旋钮塌缩。",
+    "4) 扩充至零标签历史 dev 池 17 条（12 条 R1 历史非标定轨迹 + 5 条 R2 dev，为 R2 5 条 dev 的 3.4 倍）；严格剥离 family/split 等标签，只传 (law, pure_physical_rows)，其中物理列仅含 step/time_s/u/P_real/T_meas/T_true；零 R2 sealed test 泄露。",
+    "5) Multi-step open-loop rollout loss：1-step 非对称预测损失 + 5s (10-step) 可微纯开环推演损失（每 4 步采样，权重 1.5）+ 统一零标签 calm spine 正则，使梯度方向与 5s 开环评测口径直接对齐。"
+  ],
+  "fresh_unseen_dataset_plan_21_traces": {
+    "seeds": "8000+（与 R1 1000+/R2 6000+ 完全隔离）",
+    "total_traces": 21,
+    "calib_traces": 1,
+    "sealed_test_traces": 20,
+    "calib_r3_nominal": {
+      "id": "calib_r3_nominal",
+      "split": "calib",
+      "family": "calib_nominal",
+      "steps": 90,
+      "seed": 8000,
+      "usage": "唯一用于拟合 GPUGreyBoxLaw 的标称校准轨迹"
+    },
+    "families_5_x_4_sealed_test": {
+      "no_change_control": {
+        "ids": ["ctrl_r3_test_01", "ctrl_r3_test_02", "ctrl_r3_test_03", "ctrl_r3_test_04"],
+        "steps": 72,
+        "seeds": [8101, 8102, 8103, 8104],
+        "physical_protocol": "100% 真实硬件，无工况变化"
+      },
+      "workload_kp_step": {
+        "ids": ["step_r3_test_01", "step_r3_test_02", "step_r3_test_03", "step_r3_test_04"],
+        "steps": 80,
+        "seeds": [8201, 8202, 8203, 8204],
+        "physical_protocol": "Heavy GEMM -> Light sin 功耗斜率阶跃，chg = rng.randint(26, 42)"
+      },
+      "gradual_workload_drift": {
+        "ids": ["grad_r3_test_01", "grad_r3_test_02", "grad_r3_test_03", "grad_r3_test_04"],
+        "steps": 80,
+        "seeds": [8301, 8302, 8303, 8304],
+        "physical_protocol": "Heavy -> Light 连续线性缓漂"
+      },
+      "workload_drop_then_snap_back": {
+        "ids": ["snap_r3_test_01", "snap_r3_test_02", "snap_r3_test_03", "snap_r3_test_04"],
+        "steps": 88,
+        "seeds": [8401, 8402, 8403, 8404],
+        "physical_protocol": "Heavy -> Light -> Heavy 跌落突跳恢复，c1 in [22,32], c2 = c1 + [24,34]"
+      },
+      "sensor_bias_nonid_injected": {
+        "ids": ["sens_r3_test_01", "sens_r3_test_02", "sens_r3_test_03", "sens_r3_test_04"],
+        "steps": 72,
+        "seeds": [8501, 8502, 8503, 8504],
+        "physical_protocol": "真实硬件底流 + 软件注入测温偏置，chg in [22,34]，交替正负号 * uniform(4.0, 5.2) °C"
+      }
+    },
+    "sealing_rule": "20 条 sealed test 仅在 collect_tb1_r3_auto.py 运行后落盘；tb1_r3_meta_train.py 必须在 data_r3/ 存在之前冻结参数；tb1_r3_benchmark.py 一次性评测，绝不在 Round 3 上重训或调参。"
+  },
+  "contenders_7_methods": [
+    "Persistence",
+    "Fixed_Nominal_GreyBox",
+    "Naive_Continuous_EKF",
+    "Discrete_Softmax_Codex",
+    "AxiomShift_R3_Default",
+    "AxiomShift_R3_SparseCoordOpt",
+    "AxiomShift_R3_SparseDiffMeta"
+  ],
+  "composite_objective_J": "mae_5s_mean + 0.5 * under_p99_mean + 6.0 * pooled_fs_rate + 2.0 * over_conservative_rate_mean + 6.0 * false_commit_rate + 5.0 * (1 - sensor_abstain_rate) + 10.0 * non_sensor_false_lock_rate",
+  "falsification_checks": {
+    "evaluation_unit": "20 条未见 Round 3 sealed test 轨迹，轨迹级统计，一次性裁决",
+    "checks": {
+      "r3_diffmeta_beats_persistence_and_fixed_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean < min(Persistence, Fixed_Nominal_GreyBox) mae_5s.mean",
+        "metric": "mae_5s.mean",
+        "target_lt": "min(Persistence, Fixed_Nominal_GreyBox)"
+      },
+      "r3_diffmeta_beats_or_ties_softmax_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean <= Discrete_Softmax_Codex mae_5s.mean + 0.02",
+        "metric": "mae_5s.mean",
+        "tolerance": 0.02
+      },
+      "r3_diffmeta_improves_over_default": {
+        "rule": "SparseDiffMeta composite J < AxiomShift_R3_Default composite J OR (strictly lower false_commit_rate AND mae_5s.mean <= Default mae_5s.mean + 0.03)",
+        "alt_tolerance_mae_5s": 0.03
+      },
+      "r3_diffmeta_competitive_with_coordopt": {
+        "rule": "SparseDiffMeta mae_5s.mean <= SparseCoordOpt mae_5s.mean + 0.05 AND SparseDiffMeta under_p99.mean <= SparseCoordOpt under_p99.mean + 0.10",
+        "tolerance_mae_5s": 0.05,
+        "tolerance_under_p99": 0.10
+      },
+      "r3_false_commit_le_25pct": {
+        "rule": "SparseDiffMeta false_commit_rate <= 0.25",
+        "threshold": 0.25
+      },
+      "r3_fsm_abstain_and_clean": {
+        "rule": "SparseDiffMeta sensor_abstain_rate >= 0.75 AND non_sensor_false_lock_rate <= 0.0625",
+        "sensor_abstain_rate_min": 0.75,
+        "non_sensor_false_lock_rate_max": 0.0625
+      }
+    }
+  },
+  "frozen_artifacts": {
+    "dev_params": "results/tb1_r3_frozen_params.json",
+    "sealed_results": "results/tb1_r3_sealed_test_raw.json",
+    "summary_figure": "results/tb1_r3_summary.png"
+  }
+}

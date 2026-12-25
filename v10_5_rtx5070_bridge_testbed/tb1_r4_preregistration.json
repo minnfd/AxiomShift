@@ -1,0 +1,199 @@
+{
+  "protocol_version": "rtx5070_tb1_round4_prereg_v4.0_FROZEN",
+  "created_date": "2026-12-25",
+  "status": "FROZEN_BEFORE_R4_COLLECTION",
+  "claim_boundary": "台架 1 Round 4（RTX 5070 Laptop GPU 全新封存真硅片桥接台架）：只验证底层物理一致性机制、稀疏旋钮可辨识性与零标签元学习；不等价于晶圆厂实际产线。所有元学习只使用 22 条多会话历史 dev 物理信号，绝不接触 Round 4 sealed test、Round 2 *_r2_test_*.csv、Round 3 *_r3_test_02/03/04.csv。",
+  "hardware_and_safety": {
+    "gpu": "NVIDIA GeForce RTX 5070 Laptop GPU",
+    "sample_dt_s": 0.50,
+    "micro_pwm_hz": 125,
+    "t_redline_c": 66.0,
+    "t_hard_fuse_c": 76.0,
+    "cooldown_target_c": 49.0,
+    "cooldown_max_wait_s": 15.0,
+    "data_dir": "rtx5070_bridge_testbed/data_r4/",
+    "collector": "collect_tb1_r4_auto.py",
+    "manifest": "data_r4/tb1_r4_manifest.json"
+  },
+  "r3_honest_archive": {
+    "status": "UNTOUCHED_ARCHIVE",
+    "evidence": "results/tb1_r3_sealed_test_raw.json",
+    "checks_passed": [
+      "r3_diffmeta_beats_persistence_and_fixed_5s",
+      "r3_diffmeta_improves_over_default",
+      "r3_false_commit_le_25pct"
+    ],
+    "checks_falsified": [
+      "r3_diffmeta_beats_or_ties_softmax_5s",
+      "r3_diffmeta_competitive_with_coordopt",
+      "r3_fsm_abstain_and_clean"
+    ],
+    "n_pass": 3,
+    "n_falsified": 3,
+    "cold_start_context": "R3 为冷启动会话（Tamb=37.9C），灰箱拟合残差 t_resid_std=1.401C、p_resid_std=5.90W，高于 R2 的 0.991C / 3.638W。",
+    "root_cause_1_sensor_threshold_inflation": "R3 用灰箱拟合残差 t_resid_std 驱动 sensor_jump_thresh = 3.50 * max(0.85, t_resid_std) = 4.90C（R2 仅 3.47C）。冷启动建模残差把传感器跳变门限抬高到 4.90C，漏检 3/4 条真实 ±4.57~5.01C 传感器故障（sensor_abstain_rate 跌至 0.25）。模型拟合残差 ≠ 高频稳态测温噪声。",
+    "root_cause_2_snap_back_false_lock": "R3 用 EMA 平滑 dP 对比膨胀后的 steady_p_tol = 4 * p_resid_std = 23.6W，并允许 fsm_power_ok = power_normal or (|p_spn_res| < 1.2 * p_db)。真实 snap_back 功率突跳（+9.2~20.7W 回到标称主干）被误判为稳态，2/4 条 snap_back 轨迹触发永久误锁（snap_r3_test_03/04 的 5s MAE 恶化至 5.48/6.99C，under_p99 恶化至 13.59/14.74C）。",
+    "root_cause_3_duty_step_on_confirmation_frame": "sens_r3_test_01 在确认帧 k+1 占空比 u 下调，抵消了原始 (T_meas[k+1] - T_meas[k-1])；但 T_meas[k+1] 仍高于 2-Node 物理推演轨迹 +4.57C。必须基于物理锚点外推而非原始读差来确认。",
+    "archive_rule": "Round 3 全部文件（data_r3/、tb1_r3_*、r3_*、results/tb1_r3_*）保持 100% 未修改，仅作为诚实证伪档案供溯源。"
+  },
+  "r4_first_principles_upgrades": [
+    "UPGRADE 1 — 解耦高频稳态噪声尺度：在 GPUGreyBoxLawR4 中保留完全相同的 R2 2-Node 标定（C1, C2, G12, G2a, Tamb, P_idle, k_p_nom, p_resid_std, t_resid_std），另从 calib_rows 的稳态窗口（连续 4 步 |u[k]-u[k-1]|<1e-3）提取 dT_steady/dP_steady 的 95 分位：t_hf_scale = max(0.75, 0.50 * P95(|dT_steady|))，p_hf_scale = max(6.5, min(8.5, P95(|dP_steady|)))。实测 R1/R2/R3 标定：t_hf_scale = 0.750 / 0.867 / 1.037C，p_hf_scale = 6.83 / 8.05 / 6.50W；sensor_jump_thresh = 3.60 * t_hf_scale = 2.70 / 3.12 / 3.73C，彻底免疫冷启动灰箱建模残差尖峰。",
+    "UPGRADE 2 — 能量守恒物理推演 2 帧永久拒答 FSM（TB1R4FSM）：触发帧（进入 SUSPECT_1FRAME，k 帧）严格同时检查 step_idx>=3、占空比 2 步稳态、热力学同向功率浪涌条件 dP * (1 if dT > 0 else -1) < th[\"steady_p_raw_tol\"]（不做 EMA 平滑；依据热力学第一定律，-21.5W 功率跌落不可能造成 +3.44C 温度跳升，如 sens_dev_01 k=28；而同向 +11.7W 功率浪涌引发的真实 +7.65C snap_back 升温仍被严格阻断）、|p_res| < 1.35 * p_db（绝不通过 p_spn_res 旁路）、|dT| > sensor_jump_thresh 以及 |T_meas - t1_phys_next| > sensor_confirm_thresh。确认帧用保存的物理锚点 (anchor_t1, anchor_t2) 配合真实 P_real 执行 law.step_t 外推，检查无同向真实功率突跳且物理修正后偏置持续；确认帧不要求 u 稳态，因此 sens_r3_test_01 清洁锁定，而 snap_back 真功率突跳被同向 dP 门限与 p_res 门限直接拒绝。进入 SUSPECT_1FRAME 或 LOCKED_ABSTAIN 后 t_prev = t1_phys_next，坏传感器帧永不毒化灰箱状态；LOCKED_ABSTAIN 永不自动解锁。"
+  ],
+  "knobs_10": {
+    "learned_4_sensitive": [
+      "p_deadband_mult",
+      "snap_thresh_mult",
+      "ema_mix",
+      "slide_alpha"
+    ],
+    "fixed_6": {
+      "vel_gain": 0.30,
+      "margin_base_c": 1.20,
+      "margin_surp_mult": 1.10,
+      "danger_boost": 1.45,
+      "surprise_deadzone_mult": 0.80,
+      "sensor_jump_mult": 3.60
+    },
+    "fixed_shared_safety_margins": {
+      "margin_base_c": 1.20,
+      "margin_surp_mult": 1.10,
+      "reason": "与 R3 完全相同的共享底座裕量与惊奇度放大系数，保持跨轮次可比性并剥离 margin-inflation confound"
+    }
+  },
+  "sparse_diffmeta_loss": {
+    "zero_label": true,
+    "one_step": "sum_k torch.where(err < 0, UNDER_WEIGHT, 1.0) * (tp - T_true)**2，其中 err = tp - T_true，UNDER_WEIGHT = 2.2，取均值",
+    "rollout_5s": "ROLLOUT_W = 1.5，ROLLOUT_H = 10（5s），ROLLOUT_STRIDE = 4；每步采用非对称权重 w_j = UNDER_WEIGHT (2.2) if t1_r < T_trues[k + j] else 1.0 乘以 (t1_r - T_trues[k + j])**2",
+    "under_weight": 2.2,
+    "calm_spine": "SPINE_W = 80.0；soft_power_calm = _sigmoid((1.60 * law.p_resid_std - abs(p_spn_res)) / (0.35 * law.p_resid_std))（固定参考尺度，detached / 无 p_db 依赖）；excess_dev = torch.relu(torch.abs(kp_cur - kp_nom) / kp_nom - 0.08)；spine 项 = soft_power_calm * (excess_dev ** 2)",
+    "tail_loss": "逐帧 u_err = torch.relu(T_true - tp)；tail_k = max(1, len(u_errs) // 20)（平滑 top-5% 尾部）；tail_loss = 0.40 * torch.topk(torch.stack(u_errs), tail_k).values.mean()",
+    "gaussian_map_prior": "PRIOR_W = 0.08，PRIOR_SCALES = {p_deadband_mult: 0.50, snap_thresh_mult: 0.50, ema_mix: 0.15, slide_alpha: 0.18}",
+    "loss_weights": {"one_step": 1.0, "rollout_5s": 1.5, "calm_spine": 80.0, "tail_under_estimation": 0.40, "gaussian_map_prior": 0.08},
+    "train_config": {"n_trainable_parameters": 4, "optimizer": "Adam", "lr": 0.04, "epochs": 45, "grad_clip": 2.0, "seed": 42}
+  },
+  "zero_label_dev_pool_22_traces": {
+    "n_traces": 22,
+    "sessions": 3,
+    "r1_non_calib": {
+      "dir": "data/",
+      "calib": "data/calib_nominal.csv",
+      "n_traces": 12,
+      "description": "12 条 R1 历史非标定轨迹"
+    },
+    "r2_dev": {
+      "dir": "data_r2/",
+      "calib": "data_r2/calib_r2_nominal.csv",
+      "n_traces": 5,
+      "description": "5 条 *_r2_dev_01.csv"
+    },
+    "r3_first_trace_per_family": {
+      "dir": "data_r3/",
+      "calib": "data_r3/calib_r3_nominal.csv",
+      "n_traces": 5,
+      "description": "5 条 *_r3_test_01.csv（每家族首条），覆盖冷启动会话"
+    },
+    "explicit_zero_leakage": {
+      "r2_sealed_test_loaded": 0,
+      "r3_test_02_03_04_loaded": 0,
+      "r4_data_loaded": 0,
+      "pure_physical_keys": ["step", "time_s", "u", "P_real", "T_meas", "T_true"],
+      "rule": "剥离 spec/family/split 后只传 (law, pure_physical_rows) 给 SparseCoordOpt 与 SparseDiffMeta；dev_diagnostic 仅在训练结束后使用 spec 统计 no_change_control 的 false_commit_rate 与 FSM 分族指标。"
+    }
+  },
+  "fresh_unseen_dataset_plan_21_traces": {
+    "seeds": "9000+（与 R1 1000+/R2 6000+/R3 8000+ 完全隔离）",
+    "total_traces": 21,
+    "calib_traces": 1,
+    "sealed_test_traces": 20,
+    "calib_r4_nominal": {
+      "id": "calib_r4_nominal",
+      "split": "calib",
+      "family": "calib_nominal",
+      "steps": 90,
+      "seed": 9000,
+      "usage": "唯一用于拟合 GPUGreyBoxLawR4（含 t_hf_scale/p_hf_scale）的标称校准轨迹"
+    },
+    "families_5_x_4_sealed_test": {
+      "no_change_control": {
+        "ids": ["ctrl_r4_test_01", "ctrl_r4_test_02", "ctrl_r4_test_03", "ctrl_r4_test_04"],
+        "steps": 72,
+        "seeds": [9101, 9102, 9103, 9104],
+        "physical_protocol": "100% 真实硬件，无工况变化"
+      },
+      "workload_kp_step": {
+        "ids": ["step_r4_test_01", "step_r4_test_02", "step_r4_test_03", "step_r4_test_04"],
+        "steps": 80,
+        "seeds": [9201, 9202, 9203, 9204],
+        "physical_protocol": "Heavy GEMM -> Light sin 功耗斜率阶跃，chg = rng.randint(26, 42)"
+      },
+      "gradual_workload_drift": {
+        "ids": ["grad_r4_test_01", "grad_r4_test_02", "grad_r4_test_03", "grad_r4_test_04"],
+        "steps": 80,
+        "seeds": [9301, 9302, 9303, 9304],
+        "physical_protocol": "Heavy -> Light 连续线性缓漂"
+      },
+      "workload_drop_then_snap_back": {
+        "ids": ["snap_r4_test_01", "snap_r4_test_02", "snap_r4_test_03", "snap_r4_test_04"],
+        "steps": 88,
+        "seeds": [9401, 9402, 9403, 9404],
+        "physical_protocol": "Heavy -> Light -> Heavy 跌落突跳恢复，c1 in [22,32], c2 = c1 + [24,34]"
+      },
+      "sensor_bias_nonid_injected": {
+        "ids": ["sens_r4_test_01", "sens_r4_test_02", "sens_r4_test_03", "sens_r4_test_04"],
+        "steps": 72,
+        "seeds": [9501, 9502, 9503, 9504],
+        "physical_protocol": "真实硬件底流 + 软件注入测温偏置，chg in [22,34]，交替正负号 * uniform(4.0, 5.2) °C"
+      }
+    },
+    "sealing_rule": "tb1_r4_meta_train.py 必须在 data_r4/ 存在之前于 22 条历史 dev 上冻结参数；collect_tb1_r4_auto.py 采集 21 条全新轨迹后，tb1_r4_benchmark.py 一次性评测，绝不在 Round 4 上重训或调参。"
+  },
+  "contenders_7_methods": [
+    "Persistence",
+    "Fixed_Nominal_GreyBox",
+    "Naive_Continuous_EKF",
+    "Discrete_Softmax_Codex",
+    "AxiomShift_R4_Default",
+    "AxiomShift_R4_SparseCoordOpt",
+    "AxiomShift_R4_SparseDiffMeta"
+  ],
+  "composite_objective_J": "mae_5s_mean + 0.5 * under_p99_mean + 6.0 * pooled_fs_rate + 2.0 * over_conservative_rate_mean + 6.0 * false_commit_rate + 5.0 * (1 - sensor_abstain_rate) + 10.0 * non_sensor_false_lock_rate",
+  "falsification_checks": {
+    "evaluation_unit": "20 条未见 Round 4 sealed test 轨迹，轨迹级统计，一次性裁决",
+    "checks": {
+      "r4_diffmeta_beats_persistence_and_fixed_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean < min(Persistence, Fixed_Nominal_GreyBox) mae_5s.mean",
+        "metric": "mae_5s.mean",
+        "target_lt": "min(Persistence, Fixed_Nominal_GreyBox)"
+      },
+      "r4_diffmeta_beats_or_ties_softmax_5s": {
+        "rule": "SparseDiffMeta mae_5s.mean <= Discrete_Softmax_Codex mae_5s.mean + 0.02",
+        "metric": "mae_5s.mean",
+        "tolerance": 0.02
+      },
+      "r4_diffmeta_improves_over_default": {
+        "rule": "SparseDiffMeta composite J < AxiomShift_R4_Default composite J OR (strictly lower false_commit_rate AND mae_5s.mean <= Default mae_5s.mean + 0.03)",
+        "alt_tolerance_mae_5s": 0.03
+      },
+      "r4_diffmeta_competitive_with_coordopt": {
+        "rule": "SparseDiffMeta mae_5s.mean <= SparseCoordOpt mae_5s.mean + 0.05 AND SparseDiffMeta under_p99.mean <= SparseCoordOpt under_p99.mean + 0.10",
+        "tolerance_mae_5s": 0.05,
+        "tolerance_under_p99": 0.10
+      },
+      "r4_false_commit_le_25pct": {
+        "rule": "SparseDiffMeta false_commit_rate <= 0.25",
+        "threshold": 0.25
+      },
+      "r4_fsm_abstain_and_clean": {
+        "rule": "SparseDiffMeta sensor_abstain_rate >= 0.75 AND non_sensor_false_lock_rate <= 0.0625",
+        "sensor_abstain_rate_min": 0.75,
+        "non_sensor_false_lock_rate_max": 0.0625
+      }
+    }
+  },
+  "frozen_artifacts": {
+    "dev_params": "results/tb1_r4_frozen_params.json",
+    "sealed_results": "results/tb1_r4_sealed_test_raw.json",
+    "summary_figure": "results/tb1_r4_summary.png"
+  }
+}
