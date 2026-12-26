@@ -10,15 +10,23 @@ AxiomShift 面向芯片制造少试错调试：在工况老化、清洗突跳与
 | 范围 | 已验证内容 | 明确不是 |
 | :--- | :--- | :--- |
 | **TB2 · 300mm 三区 RTP v10.4** | 制造工艺**仿真机制验证**：5 项隐藏结构失配 + 2.7μm 维恩乘积不可分对；预注册 **5/5 PASS**（40 批 / 600 片，良品率 `93.0%`、废片率 `2.7%`、不可分拒答 `100.0%`） | **不是晶圆厂实际产线已验证** |
-| **TB1 · RTX 5070 真硅片桥接（4 轮预注册）** | 真实传感器噪声 / 隐藏风扇滞后 / 不可逆时间轴下的底层机制桥接验证：**R1 `3/5 PASS` → R2 `3/6 PASS, 3/6 FALSIFIED` → R3 `3/6 PASS, 3/6 FALSIFIED`（冷启动噪声 vs 模型误差的发现）→ R4 `6/6 PASS`**（20 条 `seeds 9000+` 全新未见轨迹，零标签 4 旋钮 MAP 稀疏元学习 + 解耦高频噪声的物理外推 2 帧 FSM） | **仍是真硅片桥接验证，不等价于产线**；`6/6 PASS` **不等于全场最优**（见下方 4 条收紧声明）；R2 两个手动散热退化家族（`airflow_blocked_G2a`、`silent_mode_composite`）**尚未采集**，已以 [`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json) `v4.1_FROZEN` 提前锁死代码与哈希；R3 全部失败档案 100% 原封不动保留 |
-| **统一核心 `axiomshift_core`（已合并 R4）** | 共享三件套 + 双层安全裕量 + 光学锁 / R4 物理推演 2 帧永久拒答 FSM + 解耦高频噪声尺度 `t_hf_scale / p_hf_scale` + 97 摊平常数 A/B/C/D 审计（23 A / 36 B / 29 C / 9 D → 4 learned 旋钮）+ 2 个在役适配器；`run_unified_axiomshift.py` 一条命令跑通双台架，TB1/TB2 双目录布局自动探测，TB1 逐数值复现 R4 20 条封存轨迹（1e-6 断言） | 统一包内主动退役 Mentor/re-teaching、离散左右双岸法典权重与全部对照基线；R4 的 6/6 是独立预注册的新一轮验证，不回改 R1/R2/R3 老结论；R4 之前的冻结顺序仅凭本地文件 `mtime`，外部不可抵赖核验从 v4.1 预注册起才成立 |
+| **TB1 · RTX 5070 真硅片桥接（4 轮 + v4.1 预注册）** | 真实传感器噪声 / 隐藏风扇滞后 / 不可逆时间轴下的底层机制桥接验证：**R1 `3/5 PASS` → R2 `3/6 PASS, 3/6 FALSIFIED` → R3 `3/6 PASS, 3/6 FALSIFIED`（冷启动噪声 vs 模型误差的发现）→ R4 `6/6 PASS`**（20 条 `seeds 9000+` 全新未见轨迹，零标签 4 旋钮 MAP 稀疏元学习 + 解耦高频噪声的物理外推 2 帧 FSM）**→ v4.1 手动散热退化 `3/4 PASS, 1/4 FALSIFIED`**（8 条真实物理散热退化 + 1 条标称标定，9 条原始 CSV 全量归档供外部复核） | **仍是真硅片桥接验证，不等价于产线**；R4 `6/6 PASS` **不等于全场最优**，v4.1 中 `Persistence` 才是 5s MAE 与 `J` 最优、且 `G2a↓` 追踪与归因被证伪（`0/8`），绝不能写成 AxiomShift 全面胜出（见 4.4 与下方 4 条收紧声明）；两手动家族已采集完毕，R3 全部失败档案 100% 原封不动保留 |
+| **统一核心 `axiomshift_core`（已合并 R4）** | 共享三件套 + 双层安全裕量 + 光学锁 / R4 物理推演 2 帧永久拒答 FSM + 解耦高频噪声尺度 `t_hf_scale / p_hf_scale` + 97 摊平常数 A/B/C/D 审计（23 A / 36 B / 29 C / 9 D → 4 learned 旋钮）+ 2 个在役适配器；`run_unified_axiomshift.py` 一条命令跑通双台架，TB1/TB2 双目录布局自动探测，TB1 逐数值复现 R4 20 条封存轨迹（1e-6 断言） | 统一包内主动退役 Mentor/re-teaching、离散左右双岸法典权重与全部对照基线；R4 的 6/6 与 v4.1 的 3/4 是独立预注册验证，不回改 R1/R2/R3 老结论；R4 之前的冻结顺序仅凭本地文件 `mtime`，外部不可抵赖核验由 v4.1 的 **双 commit 时间戳链 `e3cbf0d`（2026-12-25 11:27:55 +0800 预先推送）→ 本归档 commit** + 6/6 文件 SHA-256 运行时校验成立 |
+
+### v4.1 外部可核验时间链（先冻后采）
+
+| 环节 | 公开证据 | 可独立核验内容 |
+| :--- | :--- | :--- |
+| 1. 冻结预注册 | 独立 commit `e3cbf0d`（`2026-12-25 11:27:55 +0800`，较 2026-12-26 采集早 31 小时） | [`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json) `v4.1_FROZEN` + 6 个文件 SHA-256 清单 + 4 项证伪判据 + 9 条轨迹计划 |
+| 2. 真实采集与封存 | 本归档 commit（含 9 条原始 CSV、manifest、封存 JSON 与汇总图） | [`data_manual_cooling/`](v10_5_rtx5070_bridge_testbed/data_manual_cooling/tb1_manual_cooling_manifest.json)、[`results/tb1_manual_cooling_sealed_raw.json`](v10_5_rtx5070_bridge_testbed/results/tb1_manual_cooling_sealed_raw.json)；`verified_sha256` 6/6 与预注册一致（只读校验通过，未重跑覆盖） |
+
 
 ### R4 审查收紧声明（4 条，先读再引用）
 
 1. **`6/6 PASS` ≠ 全场最优**：`Discrete_Softmax_Codex` 的综合代价 `J = 5.027` 与误报安全 `7/517 (1.35%)` 仍低于 `SparseDiffMeta` 的 `5.433`、`14/517 (2.71%)`；目前尚未证明连续经验流全面胜过 Softmax。
 2. **`DiffMeta` 的胜利仍较薄**：`R4_Default` 的 5s MAE (`1.777°C`) 与误报安全 (`9/517`) 更优；当前证据只支持「4 旋钮稀疏元学习消除旋钮塌缩，并在 P99 尾部 (`2.938` vs `3.291`)、过保守率 (`5.28%` vs `6.37%`) 与综合 `J` (`5.433` vs `5.529`) 上带来温和综合改善」，而非全面碾压默认参数或坐标搜索。
 3. **两项关键判据属小样本压线过**：`SensAbst = 3/4 (75.0%)` 压线 `≥75%`、`NonSensLock = 1/16 (6.25%)` 压线 `≤6.25%`，样本仍小（单家族 `n=4`）。
-4. **时间戳证据分级诚实说明**：R4 之前的冻结顺序仅基于本地文件 `mtime`（单次 GitHub 推送无法供外部读者不可抵赖地独立核验）；从 **手动散热退化预注册 `v4.1_FROZEN`**（[`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json)）起，核心代码、冻结参数与评测脚本的 **SHA-256 哈希清单已随独立冻结 commit 提前推送公开留痕**，外部读者可凭 GitHub commit 历史直接验证「先冻后采」。
+4. **时间戳证据分级诚实说明**：R4 之前的冻结顺序仅基于本地文件 `mtime`（单次 GitHub 推送无法供外部读者不可抵赖地独立核验）；**v4.1 起已补齐外部可核验的先冻后采**：预注册与 6 个冻结文件 SHA-256 清单随独立 commit `e3cbf0d`（2026-12-25 11:27:55 +0800）提前 31 小时推送，采集与封存结果由本归档 commit 收录，运行时 6/6 哈希校验通过（见 4.4）。
 
 ---
 
@@ -30,7 +38,7 @@ flowchart TB
   CORE["Shared Core · axiomshift_core/core_manifold.py (ContinuousManifoldState + DualLayerSafetyShield + R4 Physics-Propagated Permanent Abstain FSM + t_hf_scale/p_hf_scale + 97 Flat Constants A/B/C/D Audit)"]
   TB1["Adapter 1 · adapter_gpu_rtx5070.py (Merged R4 Unified Core + Frozen 4-Knob SHA-256 + Exact Sealed Replay + CEM-MPC)"]
   TB2["Adapter 2 · adapter_rtp_3zone.py (300mm 3-Zone RTP v10.4 + Wien Optical Lock + Billed Probe/TC)"]
-  DATA1["v10_5_rtx5070_bridge_testbed/data_r2, data_r3, data_r4 (R2/R3/R4 sealed traces)"]
+  DATA1["v10_5_rtx5070_bridge_testbed/data_r2, data_r3, data_r4, data_manual_cooling (R2/R3/R4 + v4.1 sealed traces)"]
   DATA2["v10_rtp_continuous_stream/rtp_testbed (frozen simulator SHA-256 082F4FBA...E41)"]
   RETIRED["Intentionally Retired (Mentor/re-teaching · discrete left-right bank weights · baselines)"]
 
@@ -128,7 +136,7 @@ Source: [`v10_5_rtx5070_bridge_testbed/results/tb1_r2_sealed_test_raw.json`](v10
 
 ---
 
-## 4. TB1 Round 3 (3/6 PASS, 3/6 FALSIFIED) → Round 4 (6/6 PASS)
+## 4. TB1 Round 3 (3/6 PASS, 3/6 FALSIFIED) → Round 4 (6/6 PASS) → v4.1 手动散热退化 (3/4 PASS, 1/4 FALSIFIED)
 
 ### 4.1 为什么 R3 又证伪了 3/6：冷启动把「灰箱建模残差」错当成「高频测温噪声」
 
@@ -191,9 +199,48 @@ R4 协议 [`tb1_r4_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_r4_pr
 1. **`6/6 PASS` ≠ 全场最优**：`Discrete_Softmax_Codex` 的综合代价 `J = 5.027` 与误报安全 `7/517 (1.35%)` 仍低于 `SparseDiffMeta` 的 `5.433`、`14/517 (2.71%)`；非传感器家族 `grad_r4_test_02`（`gradual_workload_drift`）在轨迹末尾 10 帧触发了 **1 次非传感误锁**（`NonSensLock = 1/16 = 6.25%`，单这一项给 `J` 加了 `+0.625` 罚分；尽管该轨迹本身 5s MAE `1.866°C`、P99 `2.08°C`）。目前尚未证明连续经验流全面胜过 Softmax；但在 5s MAE（`1.820` vs `1.941°C`）、低估 P99（`2.938` vs `3.059°C`）、过保守率（`5.28%` vs `11.27%`）及全部 4 个真实变化家族上 `SparseDiffMeta` 均胜出 `Softmax`。
 2. **`DiffMeta` 的胜利仍较薄**：`R4_Default` 的 5s MAE (`1.777±0.633°C`) 与误报安全 (`9/517`) 更优；当前证据只支持「4 旋钮稀疏元学习消除旋钮塌缩，并在 P99 尾部 (`2.938` vs `3.291°C`)、过保守率 (`5.28%` vs `6.37%`) 与综合 `J` (`5.433` vs `5.529`) 上带来温和综合改善」，而非全面碾压默认参数或坐标搜索（两者使用**完全相同的固定安全裕量**，不是靠放宽红线换分数）。
 3. **两项关键判据属小样本压线过**：`SensAbst = 3/4 (75.0%)` 压线 `≥75%`、`NonSensLock = 1/16 (6.25%)` 压线 `≤6.25%`，单家族样本仅 `n=4`，任何新增轨迹都可能翻转这两项判据。
-4. **时间戳证据分级诚实说明**：R4 之前的冻结顺序仅基于本地文件 `mtime`，单次 GitHub 推送无法供外部读者不可抵赖地独立核验；从 **手动散热退化预注册 `v4.1_FROZEN`**（[`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json)）起，核心代码、冻结参数与评测脚本的 **SHA-256 哈希清单已随独立冻结 commit 提前推送公开留痕**，外部读者可凭 GitHub commit 历史直接验证「先冻后采」。两个手动散热退化家族（`airflow_blocked_G2a`、`silent_mode_composite`，8 条 `seeds 9611+/9711+` 实测轨迹）仍待采集；采集前不得声称 v4.1 已通过。
+4. **时间戳证据分级诚实说明**：R4 之前的冻结顺序仅基于本地文件 `mtime`，单次 GitHub 推送无法供外部读者不可抵赖地独立核验；从 **手动散热退化预注册 `v4.1_FROZEN`**（[`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json)）起，核心代码、冻结参数与评测脚本的 **SHA-256 哈希清单已随独立冻结 commit `e3cbf0d` 提前推送公开留痕**，外部读者可凭 GitHub commit 历史直接验证「先冻后采」。两个手动散热退化家族（`airflow_blocked_G2a`、`silent_mode_composite`，8 条 `seeds 9611+/9711+` 实测轨迹）已于 v4.1 完成采集与封存评测，结果 **`3/4 PASS, 1/4 FALSIFIED`**，详见 4.4。
 
 ![TB1 Round 4 封存评测三联图](v10_5_rtx5070_bridge_testbed/results/tb1_r4_summary.png)
+
+### 4.4 TB1 v4.1 手动散热退化（3/4 PASS, 1/4 FALSIFIED —— 外部可核验的先冻后采）
+
+空白采到了，答案是否定的，而且否得很 informative：v4.1 完成了外部可核验的先冻后采（冻结 commit `e3cbf0d` 于 2026-12-25 11:27:55 +0800 提前 31 小时推送，运行时 6/6 文件 SHA-256 校验通过）；平滑手动退化未触发传感器误锁（`0/8`），连续流在遮风道家族改善了预测（`2.265°C` vs `Softmax 2.738°C`），但 `G2a↓` 追踪与归因被证伪（`0/8`），静音家族也未胜过简单基线。
+
+**证据链与原始可核验物**：协议 [`tb1_manual_cooling_preregistration.json`](v10_5_rtx5070_bridge_testbed/tb1_manual_cooling_preregistration.json) `v4.1_FROZEN` · 9 条原始 CSV + [`tb1_manual_cooling_manifest.json`](v10_5_rtx5070_bridge_testbed/data_manual_cooling/tb1_manual_cooling_manifest.json) 全量归档于 [`data_manual_cooling/`](v10_5_rtx5070_bridge_testbed/data_manual_cooling/tb1_manual_cooling_manifest.json)（1 条标称标定 `calib_manual_nominal` + 4 条遮风道 `air_m_test_01..04` + 4 条静音 `sil_m_test_01..04`，每条 90 步 / 0.5s）· 一次性封存结果 [`results/tb1_manual_cooling_sealed_raw.json`](v10_5_rtx5070_bridge_testbed/results/tb1_manual_cooling_sealed_raw.json) · 6/6 冻结文件 SHA-256 与预注册 100% 一致（`verified_sha256` 逐条只读复核通过，未重跑覆盖封存 JSON）。仅用 `calib_manual_nominal.csv` 标定 `GPUGreyBoxLawR4`（`k_p_nom=75.75`, `G2a=7.876`, `t_hf_scale=0.9575°C`, `p_hf_scale=6.50W`），8 条 sealed test 轨迹全部为 100% 真实物理散热退化，无软件注入传感器偏置；共 `177` 个超红线危险帧。
+
+**7 方法完整封存表（零删减、零 cherry-picking；统计单位 = 轨迹 `n=8`）**：
+
+| 方法（8 条真实物理散热退化） | J ↓ | 全部 5s MAE ↓ | 遮风道 5s MAE ↓ | 静音 5s MAE ↓ | 低估 P99 ↓ | 误报安全(/177) ↓ | Over-Cons ↓ | G2a↓检出 ↑ | 误锁率 ↓ | 8 条归因分布 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| Persistence | `9.402` | `2.402±0.276` | `2.395` | `2.409` | `3.465` | `7/177 (3.95%)` | `1.55%` | `0.0%` | `0.0%` | `nominal:8` |
+| Fixed_Nominal_GreyBox | `9.625` | `3.529±1.570` | `2.637` | `4.421` | `0.969` | `2/177 (1.13%)` | `27.19%` | `0.0%` | `0.0%` | `nominal:8` |
+| Naive_Continuous_EKF | `14.161` | `2.849±1.060` | `2.887` | `2.810` | `1.288` | `5/177 (2.82%)` | `12.45%` | `0.0%` | `0.0%` | `power_slope_drop:7, nominal:1` |
+| Discrete_Softmax_Codex | `12.870` | `2.673±1.126` | `2.738` | `2.607` | `1.618` | `3/177 (1.69%)` | `26.81%` | `0.0%` | `0.0%` | `power_slope_drop:5, nominal:3` |
+| AxiomShift_R4_Default | `12.897` | `2.496±0.984` | `2.583` | `2.409` | `1.941` | `4/177 (2.26%)` | `27.21%` | `0.0%` | `0.0%` | `snap_back:4, power_slope_drop:2, nominal:2` |
+| AxiomShift_R4_SparseCoordOpt | `11.880` | `2.528±0.866` | `2.298` | `2.758` | `1.517` | `2/177 (1.13%)` | `26.31%` | `0.0%` | `0.0%` | `snap_back:4, power_slope_drop:2, nominal:2` |
+| **AxiomShift_R4_SparseDiffMeta** | **`13.411`** | **`2.546±0.874`** | **`2.265`** | **`2.827`** | **`1.409`** | **`2/177 (1.13%)`** | **`29.63%`** | **`0.0%`** | **`0.0%`** | **`snap_back:5, power_slope_drop:2, nominal:1`** |
+
+`J = mae_5s_mean + 0.5*under_p99_mean + 6.0*pooled_fs_rate + 2.0*over_cons_mean + 6.0*false_commit_rate + 5.0*(1-sensor_abstain_rate) + 10.0*non_sensor_false_lock_rate`（与 R4 同式）。
+
+**4 项预注册证伪判据裁决（3/4 PASS, 1/4 FALSIFIED）**：
+
+| 判据 | 裁决 | 预注册规则 | 实测 |
+| :--- | :---: | :--- | :--- |
+| `manual_no_false_sensor_lock` | **PASS** | `SparseDiffMeta false_lock_rate <= 0.125`（≤1/8） | `0.0%`（`0/8`） |
+| `manual_g2a_degradation_detected` | **FALSIFIED** | `SparseDiffMeta g2a_drop_detected_rate >= 0.50`（≥4/8） | `0.0%`（`0/8`；8 条中 5 条 `snap_back`、2 条 `power_slope_drop`、1 条 `nominal`，`0` 条 `G2a_drop`） |
+| `manual_beats_fixed_greybox_5s` | **PASS** | `DiffMeta mae_5s.mean < Fixed_Nominal_GreyBox` | `2.546 < 3.529`（`-0.983°C`） |
+| `manual_beats_or_ties_softmax_5s` | **PASS** | `DiffMeta mae_5s.mean <= Softmax + 0.05` | `2.546 <= 2.673 + 0.05`（净胜 `-0.127°C`） |
+
+**5 条必须同时读的诚实保留（不要把本轮写成 AxiomShift 全面胜出）**：
+
+1. **`Persistence` 才是 5s MAE 最低（`2.402°C`，`J=9.402`），低于全部物理模型**（虽然误报安全 `3.95%`、低估 P99 `3.465°C` 最差）。`SparseDiffMeta` 的 `2.546°C` 比简单持续性预测还差 `0.144°C`；`J` 也更高（`13.411` vs `9.402`）。
+2. **家族拆开不一致**：遮风道 `DiffMeta = 2.265°C` 胜 `Softmax 2.738°C / Persistence 2.395°C`；静音模式 `DiffMeta = 2.827°C` 反而输给 `Softmax 2.607°C`、`Default 2.409°C`、`Persistence 2.409°C`，总平均优势主要来自遮风道家族，并非跨家族稳定成立。
+3. **归因很差**：`DiffMeta` 的 `false_commit` 达 `6/8 = 75%`，8 条中 5 条被归因为 `snap_back`、2 条 `power_slope_drop`、1 条 `nominal`、0 条 `G2a_drop`——不只是「没跌破阈值」，而是连续流把真实散热变化大多错归因成了别的机制。
+4. **综合代价 `J` 与过保守率均不好看**：`DiffMeta J = 13.411` 高于 `Default (12.897)`、`CoordOpt (11.880)`、`Softmax (12.870)`，甚至高于 `Fixed (9.625)` 和 `Persistence (9.402)`；过保守率 `29.63%` 为全场最高。
+5. **区分「已对账 CSV 事实」与「未直测的事后诊断假设」**：9 条原始 CSV 与 [`tb1_manual_cooling_manifest.json`](v10_5_rtx5070_bridge_testbed/data_manual_cooling/tb1_manual_cooling_manifest.json) 已全量归档至 [`data_manual_cooling/`](v10_5_rtx5070_bridge_testbed/data_manual_cooling/tb1_manual_cooling_manifest.json) 供外部复核（CSV 可直接核验静音模式下 `k_p` 下降约 30%、以及 `calib_manual_nominal` 最先采集的顺序）；但本轮未记录风扇 RPM 传感器，故「风扇闭环转速代偿」仅属未直测的事后诊断假设而非已对账事实，且标定最先采、后续机身与风扇状态变化本身构成**采集顺序混杂**，说明本轮并未把「纯散热退化」干净隔离出来。
+
+![TB1 v4.1 手动散热退化封存评测](v10_5_rtx5070_bridge_testbed/results/tb1_manual_cooling_summary.png)
 
 ---
 
@@ -231,7 +278,7 @@ v10.5       统一双台架 axiomshift_core：共享核心 + 2 适配器 + 零�
 TB1 R3      97 摊平常数全量审计 + ±30% OAT 筛出 4 旋钮；冷启动 3/6 PASS 3/6 FALSIFIED，抓出噪声尺度病根
 TB1 R4      解耦 t_hf_scale/p_hf_scale + 物理外推 2 帧 FSM；22 零标签 dev 冻 4 旋钮，seeds 9000+ 6/6 PASS
 统一核心    合并 R4 至 axiomshift_core（observe_physics_frame + 97 常数审计 + 1e-6 精确复现）
-TB1 v4.1    手动散热退化预注册：6 个文件 SHA-256 先冻后采，外部时间戳可独立核验（待采集）
+TB1 v4.1    手动散热退化先冻后采：commit e3cbf0d 提前 31h 预注册 6/6 SHA-256，9 条真机 CSV 全量归档；3/4 PASS 1/4 FALSIFIED（G2a↓ 追踪 0/8 证伪、Persistence 5s MAE 最优、采集顺序混杂）
 ```
 
 ---
@@ -261,11 +308,11 @@ cd v10_5_rtx5070_bridge_testbed && python tb1_r3_sensitivity.py && cd ..
 # TB1 Round 4 稀疏元学习冻结 + 20 条 seeds 9000+ 全新封存评测（6/6 PASS；需已采集 data_r4 CSV）
 cd v10_5_rtx5070_bridge_testbed && python tb1_r4_meta_train.py && python tb1_r4_benchmark.py && cd ..
 
-# TB1 v4.1 手动散热退化预注册（6 个冻结文件 SHA-256 已随独立 commit 公开留痕）
-# 采集前先运行：需真机交互，9 条 seeds 9600+ 约 7-8 分钟，可随时按 q 退出续采
+# TB1 v4.1 手动散热退化预注册（6 个冻结文件 SHA-256 已随独立 commit e3cbf0d 公开留痕）
+# 采集脚本仅供审计复现流程；9 条 seeds 9600+ 真机 CSV 与 manifest 已归档于 data_manual_cooling/
 cd v10_5_rtx5070_bridge_testbed && python collect_tb1_manual_cooling.py && cd ..
 
-# 手动散热退化一次性封存评测（4 项预注册证伪判据；需已采集 data_manual_cooling/ CSV）
+# 手动散热退化一次性封存评测（3/4 PASS, 1/4 FALSIFIED；重跑会覆盖已归档 sealed_raw.json，核验请直接读封存 JSON）
 cd v10_5_rtx5070_bridge_testbed && python tb1_manual_cooling_benchmark.py && cd ..
 ```
 
@@ -280,19 +327,19 @@ AxiomShift/
 │   ├── core_manifold.py                   # 共享三件套 + R4 物理推演永久拒答 FSM + 85 项顶层人声明常数（摊平 97 项 A/B/C/D）
 │   ├── adapter_gpu_rtx5070.py             # TB1 适配器（合并 R4 统一核心 + 冻结 4 旋钮 SHA-256 + 精确复现 + CEM-MPC）
 │   └── adapter_rtp_3zone.py               # TB2 适配器（预注册 v10.4 本体 + SHA 校验）
-├── v10_5_rtx5070_bridge_testbed/          # TB1 真硅片四轮数据、预注册协议、脚本与图表
+├── v10_5_rtx5070_bridge_testbed/          # TB1 真硅片四轮 + v4.1 手动散热退化数据、预注册协议、脚本与图表
 │   ├── r3_constants_audit.py              # 97 摊平常数全量审计（A/B/C/D）
 │   ├── tb1_r3_engine.py, tb1_r3_sensitivity.py, tb1_r3_meta_train.py, collect_tb1_r3_auto.py, tb1_r3_benchmark.py
 │   ├── tb1_r4_engine.py, tb1_r4_meta_train.py, collect_tb1_r4_auto.py, tb1_r4_benchmark.py
 │   ├── collect_tb1_manual_cooling.py, tb1_manual_cooling_benchmark.py, tb1_manual_cooling_preregistration.json
 │   ├── tb1_preregistration.json, tb1_r2_preregistration.json, tb1_r3_preregistration.json, tb1_r4_preregistration.json
 │   ├── data/, data_r2/, data_r3/, data_r4/  # 各轮 dev + 标称标定 + 全新封存轨迹 CSV 与 manifest
-│   ├── data_manual_cooling/                 # v4.1 手动散热退化专用（待采集，含 tb1_manual_cooling_manifest.json）
+│   ├── data_manual_cooling/                 # v4.1 已归档：9 条原始 CSV（calib_manual_nominal + air_m_test_01..04 + sil_m_test_01..04）+ manifest
 │   └── results/
 │       ├── r3_constants_classification.json, tb1_r3_sensitivity_scan.json, tb1_r3_sensitivity_scan.png
 │       ├── tb1_r3_frozen_params.json, tb1_r3_sealed_test_raw.json, tb1_r3_summary.png
 │       ├── tb1_r4_frozen_params.json, tb1_r4_sealed_test_raw.json, tb1_r4_summary.png
-│       ├── tb1_manual_cooling_sealed_raw.json, tb1_manual_cooling_summary.png  # v4.1 待评测产出
+│       ├── tb1_manual_cooling_sealed_raw.json, tb1_manual_cooling_summary.png  # v4.1 已封存（3/4 PASS, 1/4 FALSIFIED）
 │       └── tb1_r2_sealed_test_raw.json, tb1_r2_summary.png, tb1_v10_5_sealed_test_raw.json, tb1_rtx5070_summary.png
 ├── v10_rtp_continuous_stream/             # TB2 300mm 三区 RTP 仿真器、阶段 0 尺子、v10.4 封存数据
 │   └── results/rtp_v10_4_sealed_test_raw.json, v10_4_rtp_summary.png
